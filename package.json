@@ -1,0 +1,26 @@
+{
+  "name": "cap84-treasury",
+  "private": true,
+  "description": "CAP-0084 MuxedContract (W...) sub-account treasury: contracts, SDK, indexer and dashboard",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:contracts": "cargo test --workspace",
+    "build:wasm": "stellar contract build",
+    "verify": "npm run build && npm test && npm run test:contracts && npm run build:wasm"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "~5.9.3"
+  }
+}
