@@ -12,11 +12,13 @@ pub enum DataKey {
     Admin,
     PendingAdmin,
     Paused,
+    AllowlistEnabled,
     NextAccountId,
     Account(u64),
     OwnerAccounts(Address),
     Balance(u64, Address),
     Liability(Address),
+    TokenConfig(Address),
 }
 
 /// Lifecycle state of a registered sub-account.
@@ -70,4 +72,16 @@ pub struct AttributionItem {
 pub struct Payout {
     pub to: MuxedAddress,
     pub amount: i128,
+}
+
+/// Deposit admission rules for a specific SEP-41 token contract.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenConfig {
+    /// Whether interactive `deposit` calls are permitted for this token.
+    pub allowed: bool,
+    /// Minimum single deposit (`0` disables the floor beyond `> 0`).
+    pub min_deposit: i128,
+    /// Maximum single deposit (`0` means uncapped).
+    pub max_deposit: i128,
 }

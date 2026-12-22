@@ -26,13 +26,16 @@ extern crate std;
 mod test;
 
 pub use errors::Error;
-pub use types::{Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout};
+pub use types::{
+    Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout, TokenConfig,
+};
 
 use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, String, Vec};
 
 use events::{
     AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
-    AdminProposed, Attributed, Deposited, InternalTransferred, OperatorUpdated, PauseChanged,
+    AdminProposed, AllowlistModeChanged, Attributed, Deposited, InternalTransferred,
+    OperatorUpdated, PauseChanged, TokenConfigRemoved, TokenConfigured, UnattributedSwept,
     Withdrawn,
 };
 
@@ -254,6 +257,7 @@ impl Treasury {
         }
         let account = storage::load_account(&env, id)?;
         storage::require_account_active(&account)?;
+        storage::check_deposit_policy(&env, &token, amount)?;
         storage::extend_instance(&env);
 
         let client = token::TokenClient::new(&env, &token);
@@ -520,6 +524,101 @@ impl Treasury {
     pub fn unattributed(env: Env, token: Address) -> i128 {
         let held = token::TokenClient::new(&env, &token).balance(&env.current_contract_address());
         held - storage::liability(&env, &token)
+    }
+
+    /// Refunds or sweeps `amount` of unattributed `token` (e.g. a plain SEP-41
+    /// transfer sent to an unregistered or closed `W...` memo id) to `to`.
+    /// Admin-only. Strictly bounded by `unattributed(token)` and verified
+    /// post-transfer so sub-account liabilities can never be touched.
+    pub fn sweep_unattributed(
+        env: Env,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let treasury = env.current_contract_address();
+        if to.address() == treasury {
+            return Err(Error::SelfTransfer);
+        }
+        let available = Self::unattributed(env.clone(), token.clone());
+        if amount > available {
+            return Err(Error::InsufficientUnattributed);
+        }
+        let expected_remaining = available - amount;
+        storage::extend_instance(&env);
+
+        token::TokenClient::new(&env, &token).transfer(&treasury, &to, &amount);
+        let actual_remaining = Self::unattributed(env.clone(), token.clone());
+        if actual_remaining != expected_remaining {
+            return Err(Error::TransferMismatch);
+        }
+
+        UnattributedSwept {
+            token,
+            to: to.address(),
+            to_muxed_id: to.id(),
+            amount,
+            remaining_unattributed: actual_remaining,
+            admin,
+        }
+        .publish(&env);
+        Ok(actual_remaining)
+    }
+
+    // ---------------------------------------------------------- token policy
+
+    pub fn is_allowlist_enabled(env: Env) -> bool {
+        storage::is_allowlist_enabled(&env)
+    }
+
+    /// Toggles strict token allowlist mode for `deposit`. Admin-only; works
+    /// while paused so policy can be tightened during incident response.
+    pub fn set_allowlist_enabled(env: Env, enabled: bool) {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::extend_instance(&env);
+        storage::set_allowlist_enabled(&env, enabled);
+        AllowlistModeChanged { enabled, admin }.publish(&env);
+    }
+
+    pub fn token_config(env: Env, token: Address) -> Option<TokenConfig> {
+        storage::token_config(&env, &token)
+    }
+
+    /// Sets per-token deposit admission policy (allow/deny and min/max bounds).
+    /// Admin-only; never restricts withdrawals or internal transfers of already
+    /// credited sub-account balances.
+    pub fn configure_token(env: Env, token: Address, config: TokenConfig) -> Result<(), Error> {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::validate_token_config(&config)?;
+        storage::extend_instance(&env);
+        storage::save_token_config(&env, &token, &config);
+        TokenConfigured {
+            token,
+            allowed: config.allowed,
+            min_deposit: config.min_deposit,
+            max_deposit: config.max_deposit,
+            admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Clears a custom per-token policy so the token falls back to the global
+    /// `is_allowlist_enabled` default. Admin-only.
+    pub fn remove_token_config(env: Env, token: Address) {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::extend_instance(&env);
+        storage::remove_token_config(&env, &token);
+        TokenConfigRemoved { token, admin }.publish(&env);
     }
 
     // ------------------------------------------------------------------- admin

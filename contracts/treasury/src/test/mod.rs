@@ -5,6 +5,7 @@ mod admin;
 mod deposit;
 mod lifecycle;
 mod nonconforming_token;
+mod policy;
 mod registry;
 mod settlements;
 mod strkey_vectors;

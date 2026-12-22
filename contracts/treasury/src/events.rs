@@ -100,6 +100,46 @@ pub struct InternalTransferred {
     pub to_balance: i128,
 }
 
+/// Misrouted or plain-transfer funds not owed to any sub-account were refunded
+/// or swept out of the unattributed pool by the admin.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnattributedSwept {
+    #[topic]
+    pub token: Address,
+    pub to: Address,
+    pub to_muxed_id: Option<u64>,
+    pub amount: i128,
+    pub remaining_unattributed: i128,
+    pub admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AllowlistModeChanged {
+    pub enabled: bool,
+    pub admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenConfigured {
+    #[topic]
+    pub token: Address,
+    pub allowed: bool,
+    pub min_deposit: i128,
+    pub max_deposit: i128,
+    pub admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenConfigRemoved {
+    #[topic]
+    pub token: Address,
+    pub admin: Address,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PauseChanged {

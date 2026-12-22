@@ -53,4 +53,12 @@ pub enum Error {
     BatchTooLarge = 22,
     /// Sum of amounts overflowed `i128`.
     ArithmeticOverflow = 23,
+    /// Deposits of this token are blocked by denylist or missing allowlist entry.
+    TokenNotAllowed = 24,
+    /// Deposit amount is smaller than the token's configured minimum.
+    DepositBelowMinimum = 25,
+    /// Deposit amount exceeds the token's configured maximum.
+    DepositAboveMaximum = 26,
+    /// Token policy has negative bounds or `min_deposit > max_deposit`.
+    InvalidTokenConfig = 27,
 }

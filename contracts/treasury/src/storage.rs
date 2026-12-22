@@ -1,7 +1,7 @@
 use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::errors::Error;
-use crate::types::{Account, AccountEntry, AccountStatus, DataKey};
+use crate::types::{Account, AccountEntry, AccountStatus, DataKey, TokenConfig};
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const INSTANCE_BUMP: u32 = 60 * DAY_IN_LEDGERS;
@@ -82,6 +82,78 @@ pub fn require_not_paused(env: &Env) -> Result<(), Error> {
         Err(Error::Paused)
     } else {
         Ok(())
+    }
+}
+
+// --- token policy ----------------------------------------------------------
+
+pub fn is_allowlist_enabled(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::AllowlistEnabled)
+        .unwrap_or(false)
+}
+
+pub fn set_allowlist_enabled(env: &Env, enabled: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::AllowlistEnabled, &enabled);
+}
+
+pub fn validate_token_config(config: &TokenConfig) -> Result<(), Error> {
+    if config.min_deposit < 0 || config.max_deposit < 0 {
+        return Err(Error::InvalidTokenConfig);
+    }
+    if config.max_deposit > 0 && config.min_deposit > config.max_deposit {
+        return Err(Error::InvalidTokenConfig);
+    }
+    Ok(())
+}
+
+pub fn token_config(env: &Env, token: &Address) -> Option<TokenConfig> {
+    let key = DataKey::TokenConfig(token.clone());
+    match env.storage().persistent().get::<_, TokenConfig>(&key) {
+        Some(cfg) => {
+            extend_persistent(env, &key);
+            Some(cfg)
+        }
+        None => None,
+    }
+}
+
+pub fn save_token_config(env: &Env, token: &Address, config: &TokenConfig) {
+    let key = DataKey::TokenConfig(token.clone());
+    env.storage().persistent().set(&key, config);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_token_config(env: &Env, token: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::TokenConfig(token.clone()));
+}
+
+pub fn check_deposit_policy(env: &Env, token: &Address, amount: i128) -> Result<(), Error> {
+    match token_config(env, token) {
+        Some(cfg) => {
+            if !cfg.allowed {
+                return Err(Error::TokenNotAllowed);
+            }
+            if cfg.min_deposit > 0 && amount < cfg.min_deposit {
+                return Err(Error::DepositBelowMinimum);
+            }
+            if cfg.max_deposit > 0 && amount > cfg.max_deposit {
+                return Err(Error::DepositAboveMaximum);
+            }
+            Ok(())
+        }
+        None => {
+            if is_allowlist_enabled(env) {
+                Err(Error::TokenNotAllowed)
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
