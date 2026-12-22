@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address};
+use soroban_sdk::{contracttype, Address, String};
 
 /// Storage keys. `Admin`, `PendingAdmin`, `Paused` and `NextAccountId` live in
 /// instance storage; the rest live in persistent storage and are TTL-bumped on
@@ -14,15 +14,42 @@ pub enum DataKey {
     Paused,
     NextAccountId,
     Account(u64),
+    OwnerAccounts(Address),
     Balance(u64, Address),
     Liability(Address),
 }
 
-/// A registered sub-account: the party that may withdraw funds credited to a
-/// routing id.
+/// Lifecycle state of a registered sub-account.
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AccountStatus {
+    /// Normal operation: accepts deposits, attributions and withdrawals.
+    Active = 0,
+    /// Isolated by admin: blocks deposits, withdrawals and owner mutations,
+    /// while still permitting admin attribution of already-landed transfers.
+    Frozen = 1,
+    /// Retired by owner when all token balances are zero. Terminal state.
+    Closed = 2,
+}
+
+/// A registered sub-account: the party (and optional delegated hot operator)
+/// that may withdraw funds credited to a routing id.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Account {
     pub owner: Address,
+    pub operator: Option<Address>,
+    pub label: Option<String>,
+    pub status: AccountStatus,
+    pub active_token_count: u32,
     pub opened_at_ledger: u32,
+}
+
+/// Pair of routing id and account metadata returned by paginated directory queries.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountEntry {
+    pub id: u64,
+    pub account: Account,
 }

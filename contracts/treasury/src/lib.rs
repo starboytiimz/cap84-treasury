@@ -26,13 +26,13 @@ extern crate std;
 mod test;
 
 pub use errors::Error;
-pub use types::{Account, DataKey};
+pub use types::{Account, AccountEntry, AccountStatus, DataKey};
 
-use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress};
+use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, String, Vec};
 
 use events::{
-    AccountOpened, AccountTransferred, AdminChanged, AdminProposed, Attributed, Deposited,
-    PauseChanged, Withdrawn,
+    AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
+    AdminProposed, Attributed, Deposited, OperatorUpdated, PauseChanged, Withdrawn,
 };
 
 #[contract]
@@ -50,39 +50,154 @@ impl Treasury {
     /// Registers a new sub-account owned by `owner` and returns its routing id.
     /// Ids are sequential starting at 1, so they cannot be squatted.
     pub fn open_account(env: Env, owner: Address) -> Result<u64, Error> {
-        storage::require_not_paused(&env)?;
-        owner.require_auth();
-        storage::extend_instance(&env);
-
-        let id = storage::allocate_account_id(&env)?;
-        let account = Account {
-            owner: owner.clone(),
-            opened_at_ledger: env.ledger().sequence(),
-        };
-        storage::save_account(&env, id, &account);
-        AccountOpened {
-            account_id: id,
-            owner,
-        }
-        .publish(&env);
-        Ok(id)
+        Self::create_account(&env, owner, None)
     }
 
-    /// Hands a sub-account to `new_owner`. Authorised by the current owner.
+    /// Registers a new sub-account with an initial printable-ASCII label
+    /// (`1..=64` bytes, without leading or trailing spaces).
+    pub fn open_account_labeled(env: Env, owner: Address, label: String) -> Result<u64, Error> {
+        storage::validate_label(&label)?;
+        Self::create_account(&env, owner, Some(label))
+    }
+
+    /// Hands an active sub-account to `new_owner`, revoking any delegated
+    /// operator so a former owner's hot key cannot retain spend authority.
     pub fn transfer_account(env: Env, id: u64, new_owner: Address) -> Result<(), Error> {
         storage::require_not_paused(&env)?;
         storage::extend_instance(&env);
         let mut account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
         account.owner.require_auth();
         if account.owner == new_owner {
             return Err(Error::SameOwner);
         }
+        storage::add_owner_account(&env, &new_owner, id)?;
         let previous_owner = core::mem::replace(&mut account.owner, new_owner.clone());
+        storage::remove_owner_account(&env, &previous_owner, id);
+        let cleared_operator = account.operator.take().is_some();
         storage::save_account(&env, id, &account);
+        if cleared_operator {
+            OperatorUpdated {
+                account_id: id,
+                operator: None,
+            }
+            .publish(&env);
+        }
         AccountTransferred {
             account_id: id,
             previous_owner,
             new_owner,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Sets or clears the human/application label on an active sub-account.
+    /// Authorised strictly by the sub-account owner.
+    pub fn set_account_label(env: Env, id: u64, label: Option<String>) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        if let Some(ref text) = label {
+            storage::validate_label(text)?;
+        }
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        account.label = label.clone();
+        storage::save_account(&env, id, &account);
+        AccountLabelUpdated {
+            account_id: id,
+            label,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Appoints or revokes a hot operational spender on an active sub-account.
+    /// An operator may initiate withdrawals via `withdraw_as`, but cannot alter
+    /// ownership, operator delegation, labels or lifecycle status.
+    pub fn set_operator(env: Env, id: u64, operator: Option<Address>) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        if operator.as_ref() == Some(&account.owner) {
+            return Err(Error::InvalidOperator);
+        }
+        account.operator = operator.clone();
+        storage::save_account(&env, id, &account);
+        OperatorUpdated {
+            account_id: id,
+            operator,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Isolates a sub-account from deposits, withdrawals and owner mutations.
+    /// Admin-only; permitted even while the treasury is globally paused so an
+    /// incident responder can quarantine one sub-account before unpausing.
+    pub fn freeze_account(env: Env, id: u64) -> Result<(), Error> {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_not_closed(&account)?;
+        account.status = AccountStatus::Frozen;
+        storage::save_account(&env, id, &account);
+        AccountStatusChanged {
+            account_id: id,
+            status: AccountStatus::Frozen,
+            actor: admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Restores a frozen sub-account to `Active`. Admin-only.
+    pub fn unfreeze_account(env: Env, id: u64) -> Result<(), Error> {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_not_closed(&account)?;
+        account.status = AccountStatus::Active;
+        storage::save_account(&env, id, &account);
+        AccountStatusChanged {
+            account_id: id,
+            status: AccountStatus::Active,
+            actor: admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permanently retires an active sub-account once every token balance held
+    /// by it has been drained to zero.
+    pub fn close_account(env: Env, id: u64) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        if account.active_token_count != 0 {
+            return Err(Error::NonZeroBalance);
+        }
+        let cleared_operator = account.operator.take().is_some();
+        account.status = AccountStatus::Closed;
+        storage::save_account(&env, id, &account);
+        if cleared_operator {
+            OperatorUpdated {
+                account_id: id,
+                operator: None,
+            }
+            .publish(&env);
+        }
+        AccountStatusChanged {
+            account_id: id,
+            status: AccountStatus::Closed,
+            actor: account.owner,
         }
         .publish(&env);
         Ok(())
@@ -96,10 +211,21 @@ impl Treasury {
         storage::account_count(&env)
     }
 
+    /// Returns all sub-account routing ids currently owned by `owner`.
+    pub fn owner_accounts(env: Env, owner: Address) -> Vec<u64> {
+        storage::owner_accounts(&env, &owner)
+    }
+
+    /// Paginates sub-accounts starting at `start_id` (clamped to `>= 1`),
+    /// returning up to `limit` (`1..=50`) entries.
+    pub fn accounts_page(env: Env, start_id: u64, limit: u32) -> Result<Vec<AccountEntry>, Error> {
+        storage::accounts_page(&env, start_id, limit)
+    }
+
     // ------------------------------------------------------------------ ledger
 
     /// Moves `amount` of `token` from `from` into the treasury and credits the
-    /// sub-account named by the routing id of `to`.
+    /// active sub-account named by the routing id of `to`.
     ///
     /// `to` must be a muxed address (`W...`, or `M...` is rejected too since
     /// its address part cannot equal this contract) whose address part is this
@@ -125,7 +251,8 @@ impl Treasury {
         if to.address() != treasury {
             return Err(Error::WrongTreasury);
         }
-        storage::load_account(&env, id)?;
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
         storage::extend_instance(&env);
 
         let client = token::TokenClient::new(&env, &token);
@@ -151,9 +278,9 @@ impl Treasury {
         Ok(balance)
     }
 
-    /// Pays `amount` of `token` out of sub-account `id` to `to`. Authorised by
-    /// the sub-account owner. `to` may itself be muxed (e.g. an exchange `M...`
-    /// deposit address); its id is passed through to the token.
+    /// Pays `amount` of `token` out of active sub-account `id` to `to`.
+    /// Authorised by the sub-account owner. `to` may itself be muxed (e.g. an
+    /// exchange `M...` deposit address); its id is passed through to the token.
     pub fn withdraw(
         env: Env,
         id: u64,
@@ -166,32 +293,37 @@ impl Treasury {
             return Err(Error::InvalidAmount);
         }
         let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
         account.owner.require_auth();
-        storage::extend_instance(&env);
+        Self::execute_withdraw(&env, id, token, to, amount)
+    }
 
-        // Effects before the external call.
-        let balance = storage::debit(&env, id, &token, amount)?;
-        token::TokenClient::new(&env, &token).transfer(
-            &env.current_contract_address(),
-            &to,
-            &amount,
-        );
-        Withdrawn {
-            account_id: id,
-            token,
-            to: to.address(),
-            to_muxed_id: to.id(),
-            amount,
-            balance,
+    /// Pays `amount` of `token` out of active sub-account `id` to `to`,
+    /// authorised by `caller`, who must be either the sub-account owner or its
+    /// delegated operator.
+    pub fn withdraw_as(
+        env: Env,
+        caller: Address,
+        id: u64,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
         }
-        .publish(&env);
-        Ok(balance)
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        storage::require_spender_authorized(&account, &caller)?;
+        Self::execute_withdraw(&env, id, token, to, amount)
     }
 
     /// Credits `amount` of funds that reached the treasury through a plain
     /// SEP-41 transfer to a `W...` (which cannot run treasury code) to the
-    /// sub-account the token event named. The admin reads the id from the
-    /// token's `to_muxed_id`, typically via the indexer.
+    /// sub-account the token event named. Permitted on both `Active` and
+    /// `Frozen` accounts so ledger liabilities track funds already held on
+    /// chain; rejected on `Closed` accounts.
     pub fn attribute(env: Env, token: Address, id: u64, amount: i128) -> Result<i128, Error> {
         storage::require_not_paused(&env)?;
         let admin = storage::admin(&env);
@@ -199,7 +331,8 @@ impl Treasury {
         if amount <= 0 {
             return Err(Error::InvalidAmount);
         }
-        storage::load_account(&env, id)?;
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_not_closed(&account)?;
         storage::extend_instance(&env);
 
         if amount > Self::unattributed(env.clone(), token.clone()) {
@@ -283,6 +416,64 @@ impl Treasury {
 }
 
 impl Treasury {
+    fn create_account(env: &Env, owner: Address, label: Option<String>) -> Result<u64, Error> {
+        storage::require_not_paused(env)?;
+        owner.require_auth();
+        storage::extend_instance(env);
+
+        let id = storage::allocate_account_id(env)?;
+        storage::add_owner_account(env, &owner, id)?;
+        let account = Account {
+            owner: owner.clone(),
+            operator: None,
+            label: label.clone(),
+            status: AccountStatus::Active,
+            active_token_count: 0,
+            opened_at_ledger: env.ledger().sequence(),
+        };
+        storage::save_account(env, id, &account);
+        AccountOpened {
+            account_id: id,
+            owner,
+        }
+        .publish(env);
+        if label.is_some() {
+            AccountLabelUpdated {
+                account_id: id,
+                label,
+            }
+            .publish(env);
+        }
+        Ok(id)
+    }
+
+    fn execute_withdraw(
+        env: &Env,
+        id: u64,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        storage::extend_instance(env);
+        // Effects before the external call.
+        let balance = storage::debit(env, id, &token, amount)?;
+        token::TokenClient::new(env, &token).transfer(
+            &env.current_contract_address(),
+            &to,
+            &amount,
+        );
+        Withdrawn {
+            account_id: id,
+            token,
+            to: to.address(),
+            to_muxed_id: to.id(),
+            amount,
+            balance,
+        }
+        .publish(env);
+        Ok(balance)
+    }
+
     fn set_paused(env: &Env, paused: bool) {
         let admin = storage::admin(env);
         admin.require_auth();

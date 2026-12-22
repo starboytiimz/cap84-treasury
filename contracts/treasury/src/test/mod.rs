@@ -3,6 +3,7 @@
 
 mod admin;
 mod deposit;
+mod lifecycle;
 mod nonconforming_token;
 mod registry;
 mod strkey_vectors;

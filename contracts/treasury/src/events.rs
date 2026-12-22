@@ -1,4 +1,6 @@
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, String};
+
+use crate::types::AccountStatus;
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -15,6 +17,31 @@ pub struct AccountTransferred {
     pub account_id: u64,
     pub previous_owner: Address,
     pub new_owner: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountLabelUpdated {
+    #[topic]
+    pub account_id: u64,
+    pub label: Option<String>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperatorUpdated {
+    #[topic]
+    pub account_id: u64,
+    pub operator: Option<Address>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountStatusChanged {
+    #[topic]
+    pub account_id: u64,
+    pub status: AccountStatus,
+    pub actor: Address,
 }
 
 /// A deposit credited to a sub-account. `account_id` is the CAP-0084 routing

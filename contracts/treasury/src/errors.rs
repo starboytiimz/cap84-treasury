@@ -29,4 +29,20 @@ pub enum Error {
     IdSpaceExhausted = 10,
     /// The owner of a sub-account cannot be re-assigned to itself.
     SameOwner = 11,
+    /// The sub-account has been frozen by the admin.
+    AccountFrozen = 12,
+    /// The sub-account has been permanently closed.
+    AccountClosed = 13,
+    /// A sub-account with remaining token balances cannot be closed.
+    NonZeroBalance = 14,
+    /// A label is empty, whitespace-padded, non-ASCII, or longer than 64 bytes.
+    InvalidLabel = 15,
+    /// The caller is neither the sub-account owner nor its delegated operator.
+    NotAuthorized = 16,
+    /// An owner cannot appoint itself as its own delegated operator.
+    InvalidOperator = 17,
+    /// The owner has reached the per-owner sub-account index cap.
+    OwnerAccountLimit = 18,
+    /// Page limit must be between 1 and `MAX_PAGE_LIMIT`.
+    InvalidPageLimit = 19,
 }

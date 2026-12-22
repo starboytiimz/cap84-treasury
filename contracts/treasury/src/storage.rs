@@ -1,7 +1,7 @@
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::errors::Error;
-use crate::types::{Account, DataKey};
+use crate::types::{Account, AccountEntry, AccountStatus, DataKey};
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const INSTANCE_BUMP: u32 = 60 * DAY_IN_LEDGERS;
@@ -12,6 +12,16 @@ const PERSISTENT_THRESHOLD: u32 = PERSISTENT_BUMP - 30 * DAY_IN_LEDGERS;
 /// First id handed out by `open_account`. Id `0` is reserved so that a
 /// zero-initialised memo from an off-chain system can never match an account.
 pub const FIRST_ACCOUNT_ID: u64 = 1;
+
+/// Maximum UTF-8 / printable-ASCII byte length for a sub-account label.
+pub const MAX_LABEL_LEN: usize = 64;
+
+/// Maximum number of sub-accounts indexed under a single owner address,
+/// bounding the persistent XDR entry well below Soroban's 64 KiB ceiling.
+pub const MAX_ACCOUNTS_PER_OWNER: u32 = 256;
+
+/// Maximum number of sub-accounts returned in one `accounts_page` query.
+pub const MAX_PAGE_LIMIT: u32 = 50;
 
 pub fn extend_instance(env: &Env) {
     env.storage()
@@ -71,7 +81,49 @@ pub fn require_not_paused(env: &Env) -> Result<(), Error> {
     }
 }
 
-// --- sub-account registry --------------------------------------------------
+// --- sub-account registry & validation -------------------------------------
+
+pub fn validate_label(label: &String) -> Result<(), Error> {
+    let len = label.len() as usize;
+    if len == 0 || len > MAX_LABEL_LEN {
+        return Err(Error::InvalidLabel);
+    }
+    let mut buf = [0u8; MAX_LABEL_LEN];
+    label.copy_into_slice(&mut buf[..len]);
+    let bytes = &buf[..len];
+    if bytes[0] == b' ' || bytes[len - 1] == b' ' {
+        return Err(Error::InvalidLabel);
+    }
+    if !bytes.iter().all(|b| (0x20..=0x7E).contains(b)) {
+        return Err(Error::InvalidLabel);
+    }
+    Ok(())
+}
+
+pub fn require_account_active(account: &Account) -> Result<(), Error> {
+    match account.status {
+        AccountStatus::Active => Ok(()),
+        AccountStatus::Frozen => Err(Error::AccountFrozen),
+        AccountStatus::Closed => Err(Error::AccountClosed),
+    }
+}
+
+pub fn require_account_not_closed(account: &Account) -> Result<(), Error> {
+    match account.status {
+        AccountStatus::Active | AccountStatus::Frozen => Ok(()),
+        AccountStatus::Closed => Err(Error::AccountClosed),
+    }
+}
+
+pub fn require_spender_authorized(account: &Account, caller: &Address) -> Result<(), Error> {
+    let allowed =
+        *caller == account.owner || account.operator.as_ref().is_some_and(|op| op == caller);
+    if !allowed {
+        return Err(Error::NotAuthorized);
+    }
+    caller.require_auth();
+    Ok(())
+}
 
 pub fn next_account_id(env: &Env) -> u64 {
     env.storage()
@@ -109,6 +161,64 @@ pub fn save_account(env: &Env, id: u64, account: &Account) {
     extend_persistent(env, &key);
 }
 
+pub fn owner_accounts(env: &Env, owner: &Address) -> Vec<u64> {
+    let key = DataKey::OwnerAccounts(owner.clone());
+    match env.storage().persistent().get::<_, Vec<u64>>(&key) {
+        Some(list) => {
+            extend_persistent(env, &key);
+            list
+        }
+        None => Vec::new(env),
+    }
+}
+
+pub fn add_owner_account(env: &Env, owner: &Address, id: u64) -> Result<(), Error> {
+    let mut list = owner_accounts(env, owner);
+    if list.len() >= MAX_ACCOUNTS_PER_OWNER {
+        return Err(Error::OwnerAccountLimit);
+    }
+    list.push_back(id);
+    let key = DataKey::OwnerAccounts(owner.clone());
+    env.storage().persistent().set(&key, &list);
+    extend_persistent(env, &key);
+    Ok(())
+}
+
+pub fn remove_owner_account(env: &Env, owner: &Address, id: u64) {
+    let list = owner_accounts(env, owner);
+    let mut updated = Vec::new(env);
+    for item in list.iter() {
+        if item != id {
+            updated.push_back(item);
+        }
+    }
+    let key = DataKey::OwnerAccounts(owner.clone());
+    if updated.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &updated);
+        extend_persistent(env, &key);
+    }
+}
+
+pub fn accounts_page(env: &Env, start_id: u64, limit: u32) -> Result<Vec<AccountEntry>, Error> {
+    if limit == 0 || limit > MAX_PAGE_LIMIT {
+        return Err(Error::InvalidPageLimit);
+    }
+    let upper = next_account_id(env);
+    let mut cursor = start_id.max(FIRST_ACCOUNT_ID);
+    let mut page = Vec::new(env);
+    while cursor < upper && page.len() < limit {
+        let account = load_account(env, cursor)?;
+        page.push_back(AccountEntry {
+            id: cursor,
+            account,
+        });
+        cursor += 1;
+    }
+    Ok(page)
+}
+
 // --- ledger ----------------------------------------------------------------
 
 pub fn balance(env: &Env, id: u64, token: &Address) -> i128 {
@@ -136,20 +246,29 @@ pub fn liability(env: &Env, token: &Address) -> i128 {
 }
 
 /// Credits `amount` to a sub-account and to the per-token liability total.
+/// Updates `active_token_count` when a token balance transitions from zero.
 /// Returns the sub-account's new balance.
 pub fn credit(env: &Env, id: u64, token: &Address, amount: i128) -> i128 {
-    let new_balance = balance(env, id, token)
-        .checked_add(amount)
-        .expect("balance overflow");
+    let previous = balance(env, id, token);
+    let new_balance = previous.checked_add(amount).expect("balance overflow");
     let new_liability = liability(env, token)
         .checked_add(amount)
         .expect("liability overflow");
     write_ledger(env, id, token, new_balance, new_liability);
+    if previous == 0 && new_balance > 0 {
+        let mut account = load_account(env, id).expect("credited account exists");
+        account.active_token_count = account
+            .active_token_count
+            .checked_add(1)
+            .expect("active token count overflow");
+        save_account(env, id, &account);
+    }
     new_balance
 }
 
-/// Debits `amount` from a sub-account and the liability total. Returns the
-/// sub-account's new balance.
+/// Debits `amount` from a sub-account and the liability total.
+/// Updates `active_token_count` when a token balance drains to zero.
+/// Returns the sub-account's new balance.
 pub fn debit(env: &Env, id: u64, token: &Address, amount: i128) -> Result<i128, Error> {
     let current = balance(env, id, token);
     let new_balance = current
@@ -160,6 +279,14 @@ pub fn debit(env: &Env, id: u64, token: &Address, amount: i128) -> Result<i128, 
     // while the per-account invariant holds.
     let new_liability = liability(env, token) - amount;
     write_ledger(env, id, token, new_balance, new_liability);
+    if current > 0 && new_balance == 0 {
+        let mut account = load_account(env, id)?;
+        account.active_token_count = account
+            .active_token_count
+            .checked_sub(1)
+            .expect("active token count underflow");
+        save_account(env, id, &account);
+    }
     Ok(new_balance)
 }
 
