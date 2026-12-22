@@ -3,6 +3,7 @@
 
 mod admin;
 mod deposit;
+mod invariants;
 mod lifecycle;
 mod nonconforming_token;
 mod policy;
