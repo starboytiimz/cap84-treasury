@@ -1,0 +1,300 @@
+/**
+ * Protocol 30 CAP-0084 treasury contract constants, error codes, event schemas,
+ * and shared input validators mirroring `contracts/treasury`.
+ */
+
+export const FIRST_ACCOUNT_ID = 1n;
+export const MAX_LABEL_LEN = 64;
+export const MAX_ACCOUNTS_PER_OWNER = 256;
+export const MAX_PAGE_LIMIT = 50;
+export const MAX_BATCH_SIZE = 32;
+
+/**
+ * Public `#[contracterror]` codes from `contracts/treasury/src/errors.rs`.
+ * Existing numeric codes are part of the immutable on-chain ABI.
+ */
+export const TreasuryErrorCode = {
+  NotMuxed: 1,
+  WrongTreasury: 2,
+  UnknownAccount: 3,
+  InvalidAmount: 4,
+  InsufficientBalance: 5,
+  Paused: 6,
+  NotPendingAdmin: 7,
+  TransferMismatch: 8,
+  InsufficientUnattributed: 9,
+  IdSpaceExhausted: 10,
+  SameOwner: 11,
+  AccountFrozen: 12,
+  AccountClosed: 13,
+  NonZeroBalance: 14,
+  InvalidLabel: 15,
+  NotAuthorized: 16,
+  InvalidOperator: 17,
+  OwnerAccountLimit: 18,
+  InvalidPageLimit: 19,
+  SelfTransfer: 20,
+  EmptyBatch: 21,
+  BatchTooLarge: 22,
+  ArithmeticOverflow: 23,
+  TokenNotAllowed: 24,
+  DepositBelowMinimum: 25,
+  DepositAboveMaximum: 26,
+  InvalidTokenConfig: 27,
+} as const;
+
+export type TreasuryErrorName = keyof typeof TreasuryErrorCode;
+export type TreasuryErrorCodeNumber = (typeof TreasuryErrorCode)[TreasuryErrorName];
+
+export interface TreasuryErrorInfo {
+  readonly code: TreasuryErrorCodeNumber;
+  readonly name: TreasuryErrorName;
+  readonly description: string;
+}
+
+const ERROR_DESCRIPTIONS: Record<TreasuryErrorName, string> = {
+  NotMuxed: "Destination is a plain G.../C... address without a CAP-0084 routing id.",
+  WrongTreasury: "Destination muxed address points to a different contract or M... account.",
+  UnknownAccount: "Sub-account routing id is not registered in this treasury.",
+  InvalidAmount: "Transfer, deposit, attribution, or withdrawal amount must be strictly positive.",
+  InsufficientBalance: "Sub-account balance in the requested token is lower than the debit amount.",
+  Paused: "Treasury state-changing user entry points are currently paused by the admin.",
+  NotPendingAdmin: "No admin handover is pending, or the caller is not the proposed admin.",
+  TransferMismatch: "Token balance delta did not match the requested transfer amount.",
+  InsufficientUnattributed: "Requested attribution or sweep exceeds unattributed token holdings.",
+  IdSpaceExhausted: "Sequential u64 sub-account routing id space is exhausted.",
+  SameOwner: "Cannot transfer sub-account ownership to its current owner.",
+  AccountFrozen: "Sub-account is frozen by the admin; deposits, payouts, and mutations are blocked.",
+  AccountClosed: "Sub-account has been permanently closed.",
+  NonZeroBalance: "Sub-account still holds a positive balance in at least one token.",
+  InvalidLabel: "Label must be 1..=64 printable ASCII bytes without leading or trailing spaces.",
+  NotAuthorized: "Caller is neither the sub-account owner nor its delegated operator.",
+  InvalidOperator: "Sub-account owner cannot appoint itself as its own delegated operator.",
+  OwnerAccountLimit: "Owner has reached the maximum number of indexed sub-accounts (256).",
+  InvalidPageLimit: "Directory page limit must be between 1 and 50.",
+  SelfTransfer: "Source and destination cannot be identical.",
+  EmptyBatch: "Batch operation requires at least one item.",
+  BatchTooLarge: "Batch operation exceeds MAX_BATCH_SIZE (32 items).",
+  ArithmeticOverflow: "Batch amount summation overflowed signed 128-bit integer range.",
+  TokenNotAllowed: "Token deposits are disabled by explicit denylist or active allowlist mode.",
+  DepositBelowMinimum: "Deposit amount is below the token's configured minimum.",
+  DepositAboveMaximum: "Deposit amount exceeds the token's configured maximum.",
+  InvalidTokenConfig: "Token policy bounds must be non-negative with min_deposit <= max_deposit.",
+};
+
+const ERROR_BY_CODE: ReadonlyMap<number, TreasuryErrorInfo> = new Map(
+  (Object.keys(TreasuryErrorCode) as TreasuryErrorName[]).map((name) => {
+    const code = TreasuryErrorCode[name];
+    return [code, { code, name, description: ERROR_DESCRIPTIONS[name] }];
+  }),
+);
+
+/** Looks up structured metadata for a numeric contract error code. */
+export function describeTreasuryError(code: number): TreasuryErrorInfo | undefined {
+  return ERROR_BY_CODE.get(code);
+}
+
+const CONTRACT_ERROR_PATTERN = /Error\(\s*Contract\s*,\s*#(\d+)\s*\)/;
+
+/**
+ * Extracts a typed `TreasuryErrorInfo` from a Soroban simulation or RPC host
+ * diagnostic string such as `"HostError: Error(Contract, #12)"`.
+ */
+export function parseContractErrorCode(diagnostic: string): TreasuryErrorInfo | undefined {
+  const match = CONTRACT_ERROR_PATTERN.exec(diagnostic);
+  if (!match || match[1] === undefined) return undefined;
+  const parsed = Number(match[1]);
+  if (!Number.isSafeInteger(parsed)) return undefined;
+  return describeTreasuryError(parsed);
+}
+
+export type AccountStatusName = "Active" | "Frozen" | "Closed";
+
+export const AccountStatusCode = {
+  Active: 0,
+  Frozen: 1,
+  Closed: 2,
+} as const satisfies Record<AccountStatusName, number>;
+
+export interface AccountRecord {
+  readonly id: bigint;
+  readonly owner: string;
+  readonly operator?: string;
+  readonly label?: string;
+  readonly status: AccountStatusName;
+  readonly activeTokenCount: number;
+  readonly openedAtLedger: number;
+}
+
+export interface TokenConfigRecord {
+  readonly allowed: boolean;
+  readonly minDeposit: bigint;
+  readonly maxDeposit: bigint;
+}
+
+export interface AttributionItemInput {
+  readonly accountId: bigint;
+  readonly amount: bigint;
+}
+
+export interface PayoutInput {
+  readonly to: string;
+  readonly amount: bigint;
+}
+
+export interface TreasuryEventSpec {
+  /** Snake-case symbol emitted at topic[0] by Soroban `#[contractevent]`. */
+  readonly topic0: string;
+  /** Rust struct identifier in `contracts/treasury/src/events.rs`. */
+  readonly rustStruct: string;
+  /** Additional indexed `#[topic]` fields after `topic0` (topic[1..]). */
+  readonly indexedTopics: readonly string[];
+  /** Non-topic map fields serialized into the event data payload. */
+  readonly dataFields: readonly string[];
+}
+
+/**
+ * Canonical catalog of `#[contractevent]` definitions emitted by `Treasury`.
+ * Topic[0] is always the snake_case symbol derived from `rustStruct`.
+ */
+export const TREASURY_EVENTS = {
+  account_opened: {
+    topic0: "account_opened",
+    rustStruct: "AccountOpened",
+    indexedTopics: ["account_id"],
+    dataFields: ["owner"],
+  },
+  account_transferred: {
+    topic0: "account_transferred",
+    rustStruct: "AccountTransferred",
+    indexedTopics: ["account_id"],
+    dataFields: ["previous_owner", "new_owner"],
+  },
+  account_label_updated: {
+    topic0: "account_label_updated",
+    rustStruct: "AccountLabelUpdated",
+    indexedTopics: ["account_id"],
+    dataFields: ["label"],
+  },
+  operator_updated: {
+    topic0: "operator_updated",
+    rustStruct: "OperatorUpdated",
+    indexedTopics: ["account_id"],
+    dataFields: ["operator"],
+  },
+  account_status_changed: {
+    topic0: "account_status_changed",
+    rustStruct: "AccountStatusChanged",
+    indexedTopics: ["account_id"],
+    dataFields: ["status", "actor"],
+  },
+  deposited: {
+    topic0: "deposited",
+    rustStruct: "Deposited",
+    indexedTopics: ["account_id", "token"],
+    dataFields: ["from", "amount", "balance"],
+  },
+  withdrawn: {
+    topic0: "withdrawn",
+    rustStruct: "Withdrawn",
+    indexedTopics: ["account_id", "token"],
+    dataFields: ["to", "to_muxed_id", "amount", "balance"],
+  },
+  internal_transferred: {
+    topic0: "internal_transferred",
+    rustStruct: "InternalTransferred",
+    indexedTopics: ["from_account_id", "to_account_id", "token"],
+    dataFields: ["caller", "amount", "from_balance", "to_balance"],
+  },
+  attributed: {
+    topic0: "attributed",
+    rustStruct: "Attributed",
+    indexedTopics: ["account_id", "token"],
+    dataFields: ["amount", "balance"],
+  },
+  unattributed_swept: {
+    topic0: "unattributed_swept",
+    rustStruct: "UnattributedSwept",
+    indexedTopics: ["token"],
+    dataFields: ["to", "to_muxed_id", "amount", "remaining_unattributed", "admin"],
+  },
+  allowlist_mode_changed: {
+    topic0: "allowlist_mode_changed",
+    rustStruct: "AllowlistModeChanged",
+    indexedTopics: [],
+    dataFields: ["enabled", "admin"],
+  },
+  token_configured: {
+    topic0: "token_configured",
+    rustStruct: "TokenConfigured",
+    indexedTopics: ["token"],
+    dataFields: ["allowed", "min_deposit", "max_deposit", "admin"],
+  },
+  token_config_removed: {
+    topic0: "token_config_removed",
+    rustStruct: "TokenConfigRemoved",
+    indexedTopics: ["token"],
+    dataFields: ["admin"],
+  },
+  pause_changed: {
+    topic0: "pause_changed",
+    rustStruct: "PauseChanged",
+    indexedTopics: [],
+    dataFields: ["paused", "admin"],
+  },
+  admin_proposed: {
+    topic0: "admin_proposed",
+    rustStruct: "AdminProposed",
+    indexedTopics: [],
+    dataFields: ["admin", "proposed"],
+  },
+  admin_changed: {
+    topic0: "admin_changed",
+    rustStruct: "AdminChanged",
+    indexedTopics: [],
+    dataFields: ["previous", "current"],
+  },
+} as const satisfies Record<string, TreasuryEventSpec>;
+
+export type TreasuryEventName = keyof typeof TREASURY_EVENTS;
+
+export type LabelValidationResult =
+  | { readonly valid: true }
+  | { readonly valid: false; readonly reason: string };
+
+/**
+ * Mirrors `storage::validate_label` in `contracts/treasury/src/storage.rs` so
+ * clients can reject malformed labels before building a Soroban transaction.
+ */
+export function validateAccountLabel(label: string): LabelValidationResult {
+  const bytes = new TextEncoder().encode(label);
+  if (bytes.length === 0) {
+    return { valid: false, reason: "label must not be empty" };
+  }
+  if (bytes.length > MAX_LABEL_LEN) {
+    return {
+      valid: false,
+      reason: `label exceeds ${MAX_LABEL_LEN} bytes (got ${bytes.length})`,
+    };
+  }
+  if (bytes[0] === 0x20 || bytes[bytes.length - 1] === 0x20) {
+    return { valid: false, reason: "label must not have leading or trailing spaces" };
+  }
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b < 0x20 || b > 0x7e) {
+      return {
+        valid: false,
+        reason: `label contains non-printable or non-ASCII byte 0x${b.toString(16)} at byte ${i}`,
+      };
+    }
+  }
+  return { valid: true };
+}
+
+export function assertValidAccountLabel(label: string): void {
+  const res = validateAccountLabel(label);
+  if (!res.valid) {
+    throw new RangeError(`InvalidLabel (#${TreasuryErrorCode.InvalidLabel}): ${res.reason}`);
+  }
+}
