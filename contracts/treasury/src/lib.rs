@@ -26,13 +26,14 @@ extern crate std;
 mod test;
 
 pub use errors::Error;
-pub use types::{Account, AccountEntry, AccountStatus, DataKey};
+pub use types::{Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout};
 
 use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, String, Vec};
 
 use events::{
     AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
-    AdminProposed, Attributed, Deposited, OperatorUpdated, PauseChanged, Withdrawn,
+    AdminProposed, Attributed, Deposited, InternalTransferred, OperatorUpdated, PauseChanged,
+    Withdrawn,
 };
 
 #[contract]
@@ -319,6 +320,106 @@ impl Treasury {
         Self::execute_withdraw(&env, id, token, to, amount)
     }
 
+    /// Pays multiple destinations out of active sub-account `id` in one atomic
+    /// debit. Authorised by `caller` (owner or delegated operator). Debits the
+    /// full batch total before making any external token calls, while emitting
+    /// a `Withdrawn` event with the running post-leg balance for each leg.
+    pub fn withdraw_batch(
+        env: Env,
+        caller: Address,
+        id: u64,
+        token: Address,
+        payouts: Vec<Payout>,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        Self::validate_batch_len(payouts.len())?;
+        let mut total: i128 = 0;
+        for leg in payouts.iter() {
+            if leg.amount <= 0 {
+                return Err(Error::InvalidAmount);
+            }
+            total = total
+                .checked_add(leg.amount)
+                .ok_or(Error::ArithmeticOverflow)?;
+        }
+
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        storage::require_spender_authorized(&account, &caller)?;
+        storage::extend_instance(&env);
+
+        // Effects before external interactions: debit the entire batch first.
+        let final_balance = storage::debit(&env, id, &token, total)?;
+        let mut running_balance = final_balance
+            .checked_add(total)
+            .ok_or(Error::ArithmeticOverflow)?;
+        let treasury = env.current_contract_address();
+        let client = token::TokenClient::new(&env, &token);
+
+        for leg in payouts.iter() {
+            running_balance -= leg.amount;
+            client.transfer(&treasury, &leg.to, &leg.amount);
+            Withdrawn {
+                account_id: id,
+                token: token.clone(),
+                to: leg.to.address(),
+                to_muxed_id: leg.to.id(),
+                amount: leg.amount,
+                balance: running_balance,
+            }
+            .publish(&env);
+        }
+        Ok(final_balance)
+    }
+
+    /// Settles `amount` of `token` from active sub-account `from_id` directly
+    /// to another active sub-account of this treasury addressed by its CAP-0084
+    /// `W...` `MuxedAddress`, with zero external token calls and unchanged
+    /// total treasury liability. Authorised by `caller` (owner or operator of
+    /// `from_id`). Returns `(from_balance, to_balance)`.
+    pub fn transfer_internal(
+        env: Env,
+        caller: Address,
+        from_id: u64,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> Result<(i128, i128), Error> {
+        storage::require_not_paused(&env)?;
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let to_id = to.id().ok_or(Error::NotMuxed)?;
+        if to.address() != env.current_contract_address() {
+            return Err(Error::WrongTreasury);
+        }
+        if from_id == to_id {
+            return Err(Error::SelfTransfer);
+        }
+
+        let from_account = storage::load_account(&env, from_id)?;
+        storage::require_account_active(&from_account)?;
+        storage::require_spender_authorized(&from_account, &caller)?;
+
+        let to_account = storage::load_account(&env, to_id)?;
+        storage::require_account_active(&to_account)?;
+
+        storage::extend_instance(&env);
+        let (from_balance, to_balance) =
+            storage::transfer_book(&env, from_id, to_id, &token, amount)?;
+        InternalTransferred {
+            from_account_id: from_id,
+            to_account_id: to_id,
+            token,
+            caller,
+            amount,
+            from_balance,
+            to_balance,
+        }
+        .publish(&env);
+        Ok((from_balance, to_balance))
+    }
+
     /// Credits `amount` of funds that reached the treasury through a plain
     /// SEP-41 transfer to a `W...` (which cannot run treasury code) to the
     /// sub-account the token event named. Permitted on both `Active` and
@@ -349,9 +450,64 @@ impl Treasury {
         Ok(balance)
     }
 
+    /// Atomically attributes up to `MAX_BATCH_SIZE` direct SEP-41 `W...`
+    /// transfers for `token` in a single admin call, checking the treasury's
+    /// external token balance only once. Returns the total credited amount.
+    pub fn attribute_batch(
+        env: Env,
+        token: Address,
+        items: Vec<AttributionItem>,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        Self::validate_batch_len(items.len())?;
+
+        let mut total: i128 = 0;
+        for item in items.iter() {
+            if item.amount <= 0 {
+                return Err(Error::InvalidAmount);
+            }
+            let account = storage::load_account(&env, item.account_id)?;
+            storage::require_account_not_closed(&account)?;
+            total = total
+                .checked_add(item.amount)
+                .ok_or(Error::ArithmeticOverflow)?;
+        }
+
+        if total > Self::unattributed(env.clone(), token.clone()) {
+            return Err(Error::InsufficientUnattributed);
+        }
+        storage::extend_instance(&env);
+
+        for item in items.iter() {
+            let balance = storage::credit(&env, item.account_id, &token, item.amount);
+            Attributed {
+                account_id: item.account_id,
+                token: token.clone(),
+                amount: item.amount,
+                balance,
+            }
+            .publish(&env);
+        }
+        Ok(total)
+    }
+
     /// Ledger balance of sub-account `id` in `token`.
     pub fn balance_of(env: Env, id: u64, token: Address) -> i128 {
         storage::balance(&env, id, &token)
+    }
+
+    /// Ledger balances of registered sub-account `id` across up to
+    /// `MAX_BATCH_SIZE` tokens in the exact order requested.
+    pub fn balances_of(env: Env, id: u64, tokens: Vec<Address>) -> Result<Vec<i128>, Error> {
+        Self::validate_batch_len(tokens.len())?;
+        storage::load_account(&env, id)?;
+        let mut out = Vec::new(&env);
+        for tok in tokens.iter() {
+            out.push_back(storage::balance(&env, id, &tok));
+        }
+        Ok(out)
     }
 
     /// Sum of all sub-account balances in `token`.
@@ -416,6 +572,16 @@ impl Treasury {
 }
 
 impl Treasury {
+    fn validate_batch_len(len: u32) -> Result<(), Error> {
+        if len == 0 {
+            Err(Error::EmptyBatch)
+        } else if len > storage::MAX_BATCH_SIZE {
+            Err(Error::BatchTooLarge)
+        } else {
+            Ok(())
+        }
+    }
+
     fn create_account(env: &Env, owner: Address, label: Option<String>) -> Result<u64, Error> {
         storage::require_not_paused(env)?;
         owner.require_auth();

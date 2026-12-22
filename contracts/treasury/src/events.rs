@@ -84,6 +84,22 @@ pub struct Attributed {
     pub balance: i128,
 }
 
+/// Zero-external-call settlement between two sub-accounts of this treasury.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InternalTransferred {
+    #[topic]
+    pub from_account_id: u64,
+    #[topic]
+    pub to_account_id: u64,
+    #[topic]
+    pub token: Address,
+    pub caller: Address,
+    pub amount: i128,
+    pub from_balance: i128,
+    pub to_balance: i128,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PauseChanged {

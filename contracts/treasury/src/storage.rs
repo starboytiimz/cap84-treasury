@@ -23,6 +23,10 @@ pub const MAX_ACCOUNTS_PER_OWNER: u32 = 256;
 /// Maximum number of sub-accounts returned in one `accounts_page` query.
 pub const MAX_PAGE_LIMIT: u32 = 50;
 
+/// Maximum number of items accepted by `attribute_batch`, `withdraw_batch` and
+/// `balances_of` in a single invocation.
+pub const MAX_BATCH_SIZE: u32 = 32;
+
 pub fn extend_instance(env: &Env) {
     env.storage()
         .instance()
@@ -288,6 +292,58 @@ pub fn debit(env: &Env, id: u64, token: &Address, amount: i128) -> Result<i128, 
         save_account(env, id, &account);
     }
     Ok(new_balance)
+}
+
+/// Moves `amount` of `token` directly between two distinct sub-accounts on the
+/// internal ledger without touching the external token contract or changing the
+/// total liability. Updates `active_token_count` on zero crossings.
+pub fn transfer_book(
+    env: &Env,
+    from_id: u64,
+    to_id: u64,
+    token: &Address,
+    amount: i128,
+) -> Result<(i128, i128), Error> {
+    let from_prev = balance(env, from_id, token);
+    let new_from = from_prev
+        .checked_sub(amount)
+        .filter(|b| *b >= 0)
+        .ok_or(Error::InsufficientBalance)?;
+    let to_prev = balance(env, to_id, token);
+    let new_to = to_prev
+        .checked_add(amount)
+        .ok_or(Error::ArithmeticOverflow)?;
+
+    let from_key = DataKey::Balance(from_id, token.clone());
+    env.storage().persistent().set(&from_key, &new_from);
+    extend_persistent(env, &from_key);
+
+    let to_key = DataKey::Balance(to_id, token.clone());
+    env.storage().persistent().set(&to_key, &new_to);
+    extend_persistent(env, &to_key);
+
+    let liability_key = DataKey::Liability(token.clone());
+    if env.storage().persistent().has(&liability_key) {
+        extend_persistent(env, &liability_key);
+    }
+
+    if from_prev > 0 && new_from == 0 {
+        let mut from_acc = load_account(env, from_id)?;
+        from_acc.active_token_count = from_acc
+            .active_token_count
+            .checked_sub(1)
+            .expect("active token count underflow");
+        save_account(env, from_id, &from_acc);
+    }
+    if to_prev == 0 && new_to > 0 {
+        let mut to_acc = load_account(env, to_id)?;
+        to_acc.active_token_count = to_acc
+            .active_token_count
+            .checked_add(1)
+            .expect("active token count overflow");
+        save_account(env, to_id, &to_acc);
+    }
+    Ok((new_from, new_to))
 }
 
 fn write_ledger(env: &Env, id: u64, token: &Address, new_balance: i128, new_liability: i128) {

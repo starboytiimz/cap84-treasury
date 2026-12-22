@@ -45,4 +45,12 @@ pub enum Error {
     OwnerAccountLimit = 18,
     /// Page limit must be between 1 and `MAX_PAGE_LIMIT`.
     InvalidPageLimit = 19,
+    /// Source and destination sub-accounts cannot be the same id.
+    SelfTransfer = 20,
+    /// Batch operations require at least one item.
+    EmptyBatch = 21,
+    /// Batch size exceeds `MAX_BATCH_SIZE`.
+    BatchTooLarge = 22,
+    /// Sum of amounts overflowed `i128`.
+    ArithmeticOverflow = 23,
 }

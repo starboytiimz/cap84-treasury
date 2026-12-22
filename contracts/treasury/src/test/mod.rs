@@ -6,6 +6,7 @@ mod deposit;
 mod lifecycle;
 mod nonconforming_token;
 mod registry;
+mod settlements;
 mod strkey_vectors;
 mod withdraw;
 

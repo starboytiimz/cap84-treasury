@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, String};
+use soroban_sdk::{contracttype, Address, MuxedAddress, String};
 
 /// Storage keys. `Admin`, `PendingAdmin`, `Paused` and `NextAccountId` live in
 /// instance storage; the rest live in persistent storage and are TTL-bumped on
@@ -52,4 +52,22 @@ pub struct Account {
 pub struct AccountEntry {
     pub id: u64,
     pub account: Account,
+}
+
+/// One credit entry inside an `attribute_batch` call.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttributionItem {
+    pub account_id: u64,
+    pub amount: i128,
+}
+
+/// One outbound leg inside a `withdraw_batch` call. `to` may be a plain
+/// `G...`/`C...` address or a muxed `M...`/`W...` destination whose memo id is
+/// forwarded to the SEP-41 token contract.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Payout {
+    pub to: MuxedAddress,
+    pub amount: i128,
 }
