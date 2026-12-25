@@ -1,179 +1,173 @@
 # cap84-treasury architecture
 
-A treasury that gives every depositor their own `W...` address while holding
-one on-chain balance, built on Stellar Protocol 30 (CAP-0084 `MuxedContract`)
-and `soroban-sdk 30.0.0`.
+A multi-tenant sub-account treasury that gives every depositor their own `W...`
+address while holding one on-chain token balance per asset, built on Stellar
+Protocol 30 (CAP-0084 `MuxedContract`) and `soroban-sdk 30.0.0`.
 
 ## 1. The primitive: `W...` = contract + `u64`
 
-CAP-0084 adds a muxed *contract* address next to the muxed *account* address
-(`M...`). A `W...` strkey is 69 characters, payload = `contract_id (32) || id (u64, big endian)`,
-version byte `22 << 3`, CRC-16/XMODEM checksum (see `packages/sdk/src/strkey.ts`,
-pinned against the host in `contracts/treasury/src/test/strkey_vectors.rs`).
+CAP-0084 adds a muxed *contract* address alongside the SEP-23 muxed *account*
+address (`M...`):
 
-In Soroban the type is `MuxedAddress`:
+* **Strkey encoding (`W...`, 69 characters)**: version byte `22 << 3` (`0xb0`),
+  40-byte payload `contract_id (32 bytes) || id (8-byte big-endian u64)`, and
+  2-byte little-endian CRC-16/XMODEM checksum (`packages/sdk/src/strkey.ts`,
+  cross-pinned against the Soroban host in
+  `contracts/treasury/src/test/strkey_vectors.rs`).
+* **Soroban XDR wire encoding (`ScVal::Address`)**: `ScValType::Address (18)`
+  followed by `ScAddressType::MuxedContract (5)` and `MuxedContract { id: u64,
+  contract_id: Hash }` — note that XDR places the big-endian `u64` routing id
+  *before* the 32-byte `contract_id`, the reverse of strkey payload order
+  (`packages/sdk/src/xdr.ts`, cross-pinned byte-for-byte against
+  `soroban-sdk 30.0.0` in `contracts/treasury/src/test/xdr_vectors.rs`).
 
-* `.address()` is the plain `Address` and is what auth and storage use;
-* `.id()` is `Option<u64>` and is meant only for events and off-chain routing;
-* it can never be a storage key (the SDK forbids it), so we key by the `u64`.
+In Soroban contract code the type is `MuxedAddress`:
 
-SEP-41 `transfer(from, to: MuxedAddress, amount)` copies the id into the
-`to_muxed_id` field of the token's `transfer` event. A transfer to
-`W(treasury, 42)` therefore moves tokens to the treasury address and tells
-indexers "this was for sub-account 42". `Address`-typed callers keep working
-unchanged because `MuxedAddress` is ABI-compatible with `Address`.
+* `.address()` returns the underlying `C...` or `G...` `Address` used for
+  authorisation and persistent storage keys;
+* `.id()` returns `Option<u64>` for event attribution and routing;
+* `MuxedAddress` itself cannot be used directly as a storage key, so on-chain
+  records key sub-accounts by `u64` and normalize outbound allowlist targets
+  into `PayoutTarget { address: Address, muxed_id: Option<u64> }`.
+
+SEP-41 `transfer(from, to: MuxedAddress, amount)` copies `to.id()` into the
+`to_muxed_id` entry of the token's `transfer` event data map. A transfer to
+`W(treasury, 42)` therefore moves tokens to the treasury contract address and
+records that the inflow belongs to sub-account `42`.
 
 ## 2. Components
 
 ```
-contracts/treasury   Soroban contract (Rust, wasm32v1-none)       <- T1 / T2
-packages/sdk         @cap84-treasury/sdk: strkey, ABI & routing   <- T1 / T4
-services/indexer     Soroban RPC event poller + SQLite/Postgres   (planned)
-apps/web             React/Vite dashboard, Freighter tx building  (planned)
-docs/                Testnet receipts, runbooks                   (planned)
+contracts/treasury   Soroban contract (Rust, #![no_std], wasm32v1-none)
+packages/sdk         @cap84-treasury/sdk: strkey, Protocol 30 XDR, ABI, events & reconciliation
+services/indexer     Soroban RPC event poller & relational ledger store (workspace target)
+apps/web             React/Vite dashboard & wallet transaction builder (workspace target)
 ```
 
-Dependencies only point downward: `apps/web` and `services/indexer` use the
-SDK; the SDK uses nothing but `node:` built-ins in its core codec/ABI layer;
-the contract has no knowledge of any off-chain package. Cross-language parity
-between Rust error/event/constant definitions and TypeScript exports is
-enforced automatically in `packages/sdk/test/contract_parity.test.ts`.
+Dependencies point strictly downward: `apps/web` and `services/indexer` consume
+`@cap84-treasury/sdk`; the SDK's codec, XDR, event, and reconciliation modules
+depend only on standard TypeScript and `node:` built-ins; the contract has zero
+off-chain coupling. Cross-language parity between Rust error codes, event
+schemas, storage capacity constants, strkey vectors, and XDR wire bytes is
+enforced automatically in `packages/sdk/test/contract_parity.test.ts` and
+`packages/sdk/test/xdr.test.ts`.
 
 ## 3. Treasury contract
 
-### Storage
+### Storage layout
 
-| Key | Storage | Meaning |
+| Key | Tier | Value & purpose |
 | --- | --- | --- |
-| `Admin`, `PendingAdmin`, `Paused`, `AllowlistEnabled`, `NextAccountId` | instance | control plane, token admission mode and id counter |
-| `Account(id)` | persistent | `{ owner, operator, label, status, active_token_count, opened_at_ledger }` |
-| `OwnerAccounts(owner)` | persistent | `Vec<u64>` of sub-accounts owned by `owner` (bounded to `MAX_ACCOUNTS_PER_OWNER = 256`) |
-| `Balance(id, token)` | persistent | what sub-account `id` is owed in `token` |
-| `Liability(token)` | persistent | sum of all `Balance(_, token)` |
+| `Admin`, `PendingAdmin`, `Paused`, `AllowlistEnabled`, `NextAccountId` | instance | control plane, global token allowlist flag, sequential id allocator |
+| `Account(id)` | persistent | `{ owner, operator, label, status, payout_allowlist_enabled, active_token_count, opened_at_ledger }` |
+| `OwnerAccounts(owner)` | persistent | `Vec<u64>` of sub-accounts owned by `owner` (`<= MAX_ACCOUNTS_PER_OWNER = 256`) |
+| `PayoutDestinations(id)` | persistent | `Vec<PayoutTarget>` of owner-approved `(address, muxed_id)` beneficiaries (`<= MAX_PAYOUT_DESTINATIONS = 32`) |
+| `OperatorSpendLimit(id, token)` | persistent | optional per-operation spend ceiling for delegated `operator` calls in `token` |
+| `Balance(id, token)` | persistent | internal ledger balance owed to sub-account `id` in `token` |
+| `Liability(token)` | persistent | exact sum of `Balance(_, token)` across all sub-accounts |
 | `TokenConfig(token)` | persistent | `{ allowed, min_deposit, max_deposit }` admission policy |
+| `TrackedTokens` | persistent | `Vec<Address>` of configured or credited SEP-41 tokens (`<= MAX_TRACKED_TOKENS = 64`) |
+| `AttributionReceipt(ref)` | persistent | `{ account_id, token, amount, attributed_at_ledger }` keyed by `BytesN<32>` external transfer digest |
 
-Persistent entries are TTL-extended on every read and write (150 day threshold,
-180 day target); the instance is extended on every state-changing call (30 day
-threshold, 60 day target).
+Persistent entries extend TTL on every read and write (150-day threshold,
+180-day target); instance storage extends on every state-changing call (30-day
+threshold, 60-day target).
 
-### Sub-account lifecycle & delegation
+### Sub-account lifecycle, delegation & outbound custody controls
 
-Every registered sub-account starts `Active` with `active_token_count = 0`:
+Every registered sub-account starts `Active` with `active_token_count = 0` and
+`payout_allowlist_enabled = false`:
 
 * **Labels**: optional `1..=64` byte printable-ASCII string without leading or
   trailing spaces (`open_account_labeled`, `set_account_label`).
-* **Delegated operator**: an `owner` may appoint one operational hot key via
-  `set_operator(id, Some(operator))`. An operator may spend funds through
-  `withdraw_as`, `withdraw_batch` and `transfer_internal`, but cannot transfer
-  ownership, change the operator, edit labels or close the sub-account.
-  Ownership handover (`transfer_account`) and closure (`close_account`)
-  automatically clear `operator` so a previous owner's hot key can never linger.
+* **Delegated operator & per-token spend limits**: an `owner` may appoint one
+  operational hot key via `set_operator(id, Some(operator))` and cap its
+  per-operation spend in any token via `set_operator_spend_limit(id, token,
+  max_per_op)` (`0` disables the ceiling). The cap applies to `withdraw_as`,
+  the cumulative total of `withdraw_batch`, and `transfer_internal` whenever
+  invoked by the operator; cold `owner` calls are uncapped.
+* **Memo-pinned outbound payout allowlist**: enabling
+  `set_payout_allowlist_enabled(id, true)` restricts `withdraw`, `withdraw_as`,
+  `withdraw_batch`, and `transfer_internal` to exact `(address, muxed_id)`
+  pairs registered via `add_payout_destination`. Pinning `muxed_id` prevents a
+  compromised hot operator from substituting an attacker's customer memo on a
+  shared custodial `M...` exchange or external `W...` treasury address.
+* **Ownership handover & closure hygiene**: `transfer_account` and
+  `close_account` automatically revoke any delegated `operator`, disable
+  `payout_allowlist_enabled`, and wipe `PayoutDestinations(id)` so a previous
+  owner's hot key or beneficiary list can never carry over.
 * **Lifecycle states (`AccountStatus`)**:
   * `Active (0)`: accepts deposits, attributions, internal transfers,
-    withdrawals and owner metadata mutations.
+    withdrawals, and owner metadata/custody mutations.
   * `Frozen (1)`: admin quarantine (`freeze_account` / `unfreeze_account`,
-    callable even while globally paused). Blocks `deposit`, `withdraw`,
-    `withdraw_as`, `withdraw_batch`, `transfer_internal`, `transfer_account`,
-    `set_operator`, `set_account_label` and `close_account`. Admin `attribute`
-    and `attribute_batch` remain permitted so already-landed direct SEP-41
-    `W...` transfers can still be reconciled onto the frozen ledger.
-  * `Closed (2)`: terminal owner-initiated retirement (`close_account`),
-    permitted only when `active_token_count == 0` across every token. Once
-    closed, deposits, attributions, withdrawals and status changes all reject
-    with `AccountClosed`.
+    callable even while globally paused). Blocks `deposit`, `deposit_batch`,
+    all withdrawal paths, `transfer_internal`, and all owner mutations, while
+    still permitting admin attribution so already-landed direct SEP-41 `W...`
+    transfers reconcile onto the frozen sub-account's ledger.
+  * `Closed (2)`: terminal owner retirement (`close_account`), permitted only
+    when `active_token_count == 0` across every token.
 
-### Invariants
+### System invariants
 
-1. **Solvency.** `token.balance(treasury) >= Liability(token)` for every token,
-   unless the token itself removed funds (clawback). `unattributed(token)` exposes
-   the difference and goes negative in that case. `sweep_unattributed` is
-   bounded by `unattributed(token)` and re-checks post-transfer balance so it
-   can never touch a single stroop of `Liability(token)`.
+1. **Solvency.** `token.balance(treasury) >= Liability(token)` for every token
+   unless the token contract itself removed funds (clawback). `unattributed`
+   and `token_snapshot` expose `held - liability`; `sweep_unattributed` is
+   bounded by `unattributed(token)` and re-verifies post-transfer remaining
+   balance so sub-account liabilities can never be swept.
 2. **Conservation.** `Liability(token) == sum over ids of Balance(id, token)`.
-   External inflows/outflows go through `storage::credit` / `storage::debit`;
-   internal settlements go through `storage::transfer_book`, which moves balance
-   between two distinct sub-accounts without changing `Liability(token)` or
-   calling the external token contract.
-3. **Exact active-token count.** `account.active_token_count` equals the exact
-   number of tokens for which `Balance(id, token) > 0`, maintained on `0 <-> >0`
-   transitions in `credit`, `debit` and `transfer_book`. `close_account` checks
-   this counter in $O(1)$ and can never strand funds.
-4. **Tokens are isolated.** Balances and policies are keyed by token address, so
-   a hostile or non-conforming token can only ever affect its own ledger.
-   Delisting a token (`allowed: false`) blocks new `deposit` calls while never
-   trapping existing holders from withdrawing or transferring internally.
-5. **Credit equals receipt.** `deposit` measures the treasury's token balance
-   before and after the transfer and credits only if the delta equals the
-   requested amount (`TransferMismatch` otherwise). Fee-on-transfer tokens are
-   rejected rather than over-credited.
-6. **Effects before interactions.** `withdraw` and `withdraw_batch` debit the
-   full ledger amount before making any external token calls.
-7. **Ids are not squattable.** Ids are handed out sequentially from 1 by
-   `open_account` / `open_account_labeled`; `0` is never assigned and is
-   therefore always `UnknownAccount`.
+   External inflows/outflows use `storage::credit` / `storage::debit`; internal
+   `W...` settlements use `storage::transfer_book`, conserving `Liability` with
+   zero external token calls.
+3. **Exact active-token counter.** `account.active_token_count` equals the exact
+   count of tokens with `Balance(id, token) > 0`, maintained on `0 <-> >0`
+   crossings in `credit`, `debit`, and `transfer_book`.
+4. **Token isolation.** Balances, liabilities, operator caps, and admission
+   policies are keyed per token address; delisting a token blocks new
+   interactive deposits without trapping existing balances.
+5. **Credit equals receipt.** `deposit` and `deposit_batch` verify exact
+   treasury balance deltas around every SEP-41 transfer (`TransferMismatch` on
+   fee-on-transfer discrepancies).
+6. **Effects before interactions.** `withdraw` and `withdraw_batch` validate all
+   payout allowlist rules and debit the full ledger balance before invoking any
+   external token contract.
+7. **At-most-once reference attribution.** `attribute_with_ref` and
+   `attribute_batch_with_ref` reject all-zero digests (`ZeroAttributionRef`) and
+   record a persistent `AttributionReceipt(BytesN<32>)`, rejecting replays both
+   within a batch and across ledgers (`DuplicateAttributionRef`).
 
 ### Entry points
 
-| Function | Auth | Behaviour |
-| --- | --- | --- |
-| `open_account(owner) -> id` | owner | register an unlabeled sub-account |
-| `open_account_labeled(owner, label) -> id` | owner | register a sub-account with validated ASCII label |
-| `transfer_account(id, new_owner)` | current owner | hand over ownership, update owner index, clear operator |
-| `set_account_label(id, label)` | owner | set or clear sub-account label |
-| `set_operator(id, operator)` | owner | set or revoke delegated spending operator |
-| `freeze_account(id)` / `unfreeze_account(id)` | admin | quarantine or restore a sub-account (works while paused) |
-| `close_account(id)` | owner | permanently retire an empty (`active_token_count == 0`) sub-account |
-| `deposit(from, token, to: W..., amount) -> balance` | `from` | enforce routing & token policy, pull funds, credit `to.id()` |
-| `withdraw(id, token, to: MuxedAddress, amount) -> balance` | owner of `id` | pay out; muxed `to` keeps its memo |
-| `withdraw_as(caller, id, token, to, amount) -> balance` | owner or operator | delegated single payout |
-| `withdraw_batch(caller, id, token, payouts) -> balance` | owner or operator | atomic multi-leg payout (`<= 32` legs) |
-| `transfer_internal(caller, from_id, token, to: W..., amount)` | owner or operator | zero-token-call settlement between two sub-accounts |
-| `attribute(token, id, amount) -> balance` | admin | credit funds that arrived by plain `W...` transfer |
-| `attribute_batch(token, items) -> total` | admin | atomic batch attribution (`<= 32` items, single balance read) |
-| `sweep_unattributed(token, to: MuxedAddress, amount) -> rem` | admin | refund/sweep misrouted unattributed holdings |
-| `set_allowlist_enabled(enabled)` | admin | toggle strict token allowlist mode for `deposit` |
-| `configure_token(token, cfg)` / `remove_token_config(token)` | admin | manage per-token allow/deny & min/max deposit bounds |
-| `account`, `account_count`, `owner_accounts`, `accounts_page` | none | registry & directory views |
-| `balance_of`, `balances_of`, `liability`, `unattributed` | none | ledger & solvency views |
-| `is_allowlist_enabled`, `token_config`, `admin`, `pending_admin`, `is_paused` | none | control-plane views |
-| `pause` / `unpause` | admin | halt/resume state-changing user & settlement paths |
-| `propose_admin(new)` / `accept_admin()` | admin / proposed | two-step admin handover |
-
-### Deposit & internal-transfer routing rules
-
-`deposit` and `transfer_internal` reject, before moving any balance:
-
-| Destination | Error |
+| Category | Entry points |
 | --- | --- |
-| plain `G...` or `C...` (no id) | `NotMuxed (1)` |
-| `M...`, or a `W...` of another contract | `WrongTreasury (2)` |
-| `W...` of this treasury, id `0` or not registered | `UnknownAccount (3)` |
-| `W...` of a frozen sub-account | `AccountFrozen (12)` |
-| `W...` of a closed sub-account | `AccountClosed (13)` |
-| `transfer_internal` where `from_id == to.id()` | `SelfTransfer (20)` |
-| `deposit` where token is denied or unlisted in allowlist mode | `TokenNotAllowed (24)` |
-| `deposit` outside `[min_deposit, max_deposit]` | `DepositBelowMinimum (25)` / `DepositAboveMaximum (26)` |
+| Registry & lifecycle | `open_account`, `open_account_labeled`, `transfer_account`, `set_account_label`, `set_operator`, `freeze_account`, `unfreeze_account`, `close_account`, `account`, `account_count`, `owner_accounts`, `accounts_page` |
+| Outbound custody controls | `set_payout_allowlist_enabled`, `add_payout_destination`, `remove_payout_destination`, `clear_payout_destinations`, `is_payout_allowlist_enabled`, `payout_destinations`, `is_payout_destination_allowed`, `set_operator_spend_limit`, `operator_spend_limit` |
+| Deposits & settlements | `deposit`, `deposit_batch`, `withdraw`, `withdraw_as`, `withdraw_batch`, `transfer_internal` |
+| Direct-transfer reconciliation | `attribute`, `attribute_batch`, `attribute_with_ref`, `attribute_batch_with_ref`, `is_ref_attributed`, `attribution_receipt`, `sweep_unattributed` |
+| Solvency & token policy | `balance_of`, `balances_of`, `liability`, `unattributed`, `tracked_tokens`, `token_snapshot`, `token_snapshots`, `is_allowlist_enabled`, `set_allowlist_enabled`, `token_config`, `configure_token`, `remove_token_config` |
+| Control plane | `admin`, `pending_admin`, `is_paused`, `pause`, `unpause`, `propose_admin`, `accept_admin` |
 
-The same destination rules are executable off-chain via
-`preflightDepositDestination(treasuryContract, destination)` in
-`@cap84-treasury/sdk`.
+### Two ways funds arrive & how reconciliation avoids double-crediting
 
-### Two ways money arrives
+1. **Interactive `deposit` / `deposit_batch`** (atomic): the treasury validates
+   the `W...` routing id and token policy, pulls funds with the `W...`
+   destination intact (so the SEP-41 token also emits `transfer` with
+   `to_muxed_id`), verifies exact balance receipt, credits the sub-account, and
+   emits `Deposited` in the same transaction.
+2. **Direct SEP-41 transfer to a `W...`** (exchanges, wallets, external
+   contracts): no treasury code executes during the transfer, so the funds sit
+   in `unattributed(token)`. Off-chain, `planTransactionReconciliation` in
+   `@cap84-treasury/sdk` pairs any in-transaction `Deposited` events 1-to-1
+   with their SEP-41 `transfer` events, derives a domain-separated SHA-256
+   `BytesN<32>` `external_ref` (`cap84-treasury:sep41-attribution:v1`) for
+   remaining direct `W...` transfers, and batches them via
+   `chunkAttributionBatches` into `attribute_batch_with_ref` calls—while
+   diverting unmuxed, `id = 0`, closed, or unknown-account transfers for
+   `sweep_unattributed` recovery.
 
-1. **Through `deposit`** (atomic): the treasury checks routing and token policy,
-   forwards the `W...` to the token so the token's own `transfer` event carries
-   `to_muxed_id`, verifies exact balance receipt, and credits the internal ledger
-   in the same transaction.
-2. **Plain SEP-41 transfer to a `W...`** (exchanges, external contracts): the
-   recipient contract is not invoked, so funds initially sit in
-   `unattributed(token)`. The indexer reads `to_muxed_id` from the token event
-   and the admin calls `attribute` or `attribute_batch` to credit registered
-   sub-accounts—or `sweep_unattributed` to refund transfers sent to unregistered
-   or closed `W...` ids.
+### Error codes (`1..=36`)
 
-### Error codes (`1..=27`)
-
-`errors.rs` is the public ABI and is mirrored in `packages/sdk/src/abi.ts`:
+`contracts/treasury/src/errors.rs` defines the immutable numeric ABI mirrored
+in `packages/sdk/src/abi.ts`:
 `1 NotMuxed`, `2 WrongTreasury`, `3 UnknownAccount`, `4 InvalidAmount`,
 `5 InsufficientBalance`, `6 Paused`, `7 NotPendingAdmin`, `8 TransferMismatch`,
 `9 InsufficientUnattributed`, `10 IdSpaceExhausted`, `11 SameOwner`,
@@ -181,37 +175,33 @@ The same destination rules are executable off-chain via
 `16 NotAuthorized`, `17 InvalidOperator`, `18 OwnerAccountLimit`,
 `19 InvalidPageLimit`, `20 SelfTransfer`, `21 EmptyBatch`, `22 BatchTooLarge`,
 `23 ArithmeticOverflow`, `24 TokenNotAllowed`, `25 DepositBelowMinimum`,
-`26 DepositAboveMaximum`, `27 InvalidTokenConfig`. Never renumber.
+`26 DepositAboveMaximum`, `27 InvalidTokenConfig`,
+`28 PayoutDestinationNotAllowed`, `29 DuplicatePayoutDestination`,
+`30 PayoutDestinationNotFound`, `31 PayoutDestinationLimit`,
+`32 OperatorSpendLimitExceeded`, `33 InvalidSpendLimit`,
+`34 DuplicateAttributionRef`, `35 ZeroAttributionRef`, `36 TrackedTokenLimit`.
 
-### Events
+### Contract events (22 schemas)
 
+All events use `#[contractevent]` sparse `ScMap` encoding with `<= 4` topics
+(`topic[0]` snake_case symbol + up to 3 indexed topics) and are decoded by
+`decodeTreasuryEvent` in `packages/sdk/src/events.ts`:
 `account_opened`, `account_transferred`, `account_label_updated`,
-`operator_updated`, `account_status_changed`, `deposited`, `withdrawn`,
-`internal_transferred`, `attributed`, `unattributed_swept`,
-`allowlist_mode_changed`, `token_configured`, `token_config_removed`,
-`pause_changed`, `admin_proposed`, `admin_changed`; all via `#[contractevent]`
-with up to three indexed topic fields (within Soroban's 4-topic `ContractEventV0`
-limit) so indexers can filter by sub-account id and token.
+`operator_updated`, `account_status_changed`, `payout_allowlist_mode_changed`,
+`payout_destination_added`, `payout_destination_removed`,
+`payout_destinations_cleared`, `operator_spend_limit_updated`, `deposited`,
+`withdrawn`, `internal_transferred`, `attributed`, `attributed_with_ref`,
+`unattributed_swept`, `allowlist_mode_changed`, `token_configured`,
+`token_config_removed`, `pause_changed`, `admin_proposed`, `admin_changed`.
 
-## 4. Workspace layout and toolchain
+## 4. Workspace & verification
 
-* Rust: root `Cargo.toml` workspace, `members = ["contracts/treasury"]`,
-  `soroban-sdk = "=30.0.0"` pinned in `[workspace.dependencies]`; release profile
-  tuned for wasm size with overflow checks on. The wasm artifact (`wasm32v1-none`)
-  is built with `stellar contract build` (`stellar-cli >= 30`).
-* TypeScript: root `package.json` npm workspaces (`packages/*`, `services/*`,
+* **Rust**: root `Cargo.toml` workspace (`members = ["contracts/treasury"]`),
+  `soroban-sdk = "=30.0.0"`, `wasm32v1-none` release profile with `opt-level = "z"`,
+  `lto = true`, and `overflow-checks = true`.
+* **TypeScript**: root `package.json` npm workspaces (`packages/*`, `services/*`,
   `apps/*`), `tsconfig.base.json` with `strict`, `noUncheckedIndexedAccess`,
-  `exactOptionalPropertyTypes` and `NodeNext`. Tests use `node:test`.
-* `npm run verify` builds and tests everything; CI runs the same steps.
-
-## 5. Roadmap
-
-| Milestone | Scope |
-| --- | --- |
-| T1 | workspace + architecture + strkey codec + ABI/routing catalog |
-| T2 | treasury contract: registry, lifecycle, delegation, CAP-0084 deposits, batch/internal settlements, token policy & conservation invariants |
-| T4 | TypeScript SDK Soroban simulation & transaction builders (`@stellar/stellar-sdk`) |
-| T3 | programmable split rules, sweep/fee math & proptest fuzzing |
-| T5 | Soroban RPC event indexer & REST API with persisted cursor |
-| T6 | React/Vite dashboard with Freighter wallet & live sub-account ledger |
-| T7–T8 | Testnet e2e verification receipts, CI security audit & documentation |
+  `exactOptionalPropertyTypes`, and `NodeNext`.
+* **Verification**: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, `npm run typecheck`, `npm run build`, and `npm test`.

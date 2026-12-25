@@ -34,8 +34,40 @@ export type {
 } from "./abi.js";
 export { base32Decode, base32Encode } from "./base32.js";
 export { crc16xmodem } from "./crc16.js";
+export {
+  classifyInboundTokenTransfer,
+  decodeSep41TransferEvent,
+  decodeTreasuryEvent,
+  normalizeBaseStrkey,
+  normalizeContractEvent,
+  tryDecodeTreasuryEvent,
+} from "./events.js";
+export type {
+  DecodedTreasuryEvent,
+  EventDecodeInput,
+  InboundTransferClassification,
+  RpcEventEnvelope,
+  Sep41TransferEvent,
+} from "./events.js";
 export { parseMuxedContract, routingIdOf, toMuxedContract } from "./muxed.js";
 export type { MuxedContractAddress } from "./muxed.js";
+export {
+  ATTRIBUTION_REF_DOMAIN,
+  chunkAttributionBatches,
+  deriveAttributionRef,
+  formatAttributionRefHex,
+  parseAttributionRefHex,
+  planTransactionReconciliation,
+} from "./reconciliation.js";
+export type {
+  AttributionRefSeed,
+  PlannedAttribution,
+  TokenAttributionBatch,
+  TransactionReconciliationInput,
+  TransactionReconciliationPlan,
+  UnattributableTransfer,
+  UnattributableTransferReason,
+} from "./reconciliation.js";
 export {
   deriveSubAccountRange,
   isSubAccountOf,
