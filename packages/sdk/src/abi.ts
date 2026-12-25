@@ -8,6 +8,7 @@ export const MAX_LABEL_LEN = 64;
 export const MAX_ACCOUNTS_PER_OWNER = 256;
 export const MAX_PAGE_LIMIT = 50;
 export const MAX_BATCH_SIZE = 32;
+export const MAX_PAYOUT_DESTINATIONS = 32;
 
 /**
  * Public `#[contracterror]` codes from `contracts/treasury/src/errors.rs`.
@@ -41,6 +42,12 @@ export const TreasuryErrorCode = {
   DepositBelowMinimum: 25,
   DepositAboveMaximum: 26,
   InvalidTokenConfig: 27,
+  PayoutDestinationNotAllowed: 28,
+  DuplicatePayoutDestination: 29,
+  PayoutDestinationNotFound: 30,
+  PayoutDestinationLimit: 31,
+  OperatorSpendLimitExceeded: 32,
+  InvalidSpendLimit: 33,
 } as const;
 
 export type TreasuryErrorName = keyof typeof TreasuryErrorCode;
@@ -80,6 +87,17 @@ const ERROR_DESCRIPTIONS: Record<TreasuryErrorName, string> = {
   DepositBelowMinimum: "Deposit amount is below the token's configured minimum.",
   DepositAboveMaximum: "Deposit amount exceeds the token's configured maximum.",
   InvalidTokenConfig: "Token policy bounds must be non-negative with min_deposit <= max_deposit.",
+  PayoutDestinationNotAllowed:
+    "Outbound destination (address + muxed id) is not registered on the sub-account payout allowlist.",
+  DuplicatePayoutDestination:
+    "Outbound destination (address + muxed id) is already registered on the sub-account payout allowlist.",
+  PayoutDestinationNotFound:
+    "Outbound destination (address + muxed id) was not found on the sub-account payout allowlist.",
+  PayoutDestinationLimit:
+    "Sub-account payout allowlist has reached MAX_PAYOUT_DESTINATIONS (32 entries).",
+  OperatorSpendLimitExceeded:
+    "Delegated operator operation exceeds the owner-configured per-operation token spend cap.",
+  InvalidSpendLimit: "Operator spend limit must be non-negative (0 disables the cap).",
 };
 
 const ERROR_BY_CODE: ReadonlyMap<number, TreasuryErrorInfo> = new Map(
@@ -122,8 +140,14 @@ export interface AccountRecord {
   readonly operator?: string;
   readonly label?: string;
   readonly status: AccountStatusName;
+  readonly payoutAllowlistEnabled: boolean;
   readonly activeTokenCount: number;
   readonly openedAtLedger: number;
+}
+
+export interface PayoutTargetRecord {
+  readonly address: string;
+  readonly muxedId?: bigint;
 }
 
 export interface TokenConfigRecord {
@@ -253,6 +277,36 @@ export const TREASURY_EVENTS = {
     rustStruct: "AdminChanged",
     indexedTopics: [],
     dataFields: ["previous", "current"],
+  },
+  payout_allowlist_mode_changed: {
+    topic0: "payout_allowlist_mode_changed",
+    rustStruct: "PayoutAllowlistModeChanged",
+    indexedTopics: ["account_id"],
+    dataFields: ["enabled"],
+  },
+  payout_destination_added: {
+    topic0: "payout_destination_added",
+    rustStruct: "PayoutDestinationAdded",
+    indexedTopics: ["account_id"],
+    dataFields: ["address", "muxed_id"],
+  },
+  payout_destination_removed: {
+    topic0: "payout_destination_removed",
+    rustStruct: "PayoutDestinationRemoved",
+    indexedTopics: ["account_id"],
+    dataFields: ["address", "muxed_id"],
+  },
+  payout_destinations_cleared: {
+    topic0: "payout_destinations_cleared",
+    rustStruct: "PayoutDestinationsCleared",
+    indexedTopics: ["account_id"],
+    dataFields: ["removed_count"],
+  },
+  operator_spend_limit_updated: {
+    topic0: "operator_spend_limit_updated",
+    rustStruct: "OperatorSpendLimitUpdated",
+    indexedTopics: ["account_id", "token"],
+    dataFields: ["max_per_op"],
   },
 } as const satisfies Record<string, TreasuryEventSpec>;
 

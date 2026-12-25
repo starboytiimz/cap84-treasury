@@ -8,6 +8,7 @@ import {
   MAX_BATCH_SIZE,
   MAX_LABEL_LEN,
   MAX_PAGE_LIMIT,
+  MAX_PAYOUT_DESTINATIONS,
   TREASURY_EVENTS,
   TreasuryErrorCode,
 } from "../src/index.js";
@@ -106,5 +107,6 @@ describe("Rust <-> TypeScript treasury ABI parity", () => {
     assert.equal(MAX_ACCOUNTS_PER_OWNER, readConst("MAX_ACCOUNTS_PER_OWNER"));
     assert.equal(MAX_PAGE_LIMIT, readConst("MAX_PAGE_LIMIT"));
     assert.equal(MAX_BATCH_SIZE, readConst("MAX_BATCH_SIZE"));
+    assert.equal(MAX_PAYOUT_DESTINATIONS, readConst("MAX_PAYOUT_DESTINATIONS"));
   });
 });

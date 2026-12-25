@@ -61,4 +61,16 @@ pub enum Error {
     DepositAboveMaximum = 26,
     /// Token policy has negative bounds or `min_deposit > max_deposit`.
     InvalidTokenConfig = 27,
+    /// Outbound destination (address + muxed id) is not on the sub-account's payout allowlist.
+    PayoutDestinationNotAllowed = 28,
+    /// Outbound destination (address + muxed id) is already present on the payout allowlist.
+    DuplicatePayoutDestination = 29,
+    /// Outbound destination (address + muxed id) was not found on the payout allowlist.
+    PayoutDestinationNotFound = 30,
+    /// Sub-account payout allowlist has reached `MAX_PAYOUT_DESTINATIONS`.
+    PayoutDestinationLimit = 31,
+    /// Delegated operator operation exceeds the owner-configured per-operation token spend cap.
+    OperatorSpendLimitExceeded = 32,
+    /// Operator spend limit cannot be negative (`0` disables the cap).
+    InvalidSpendLimit = 33,
 }

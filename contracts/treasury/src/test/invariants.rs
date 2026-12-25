@@ -485,6 +485,26 @@ fn pause_matrix_blocks_all_fourteen_settlement_paths_and_permits_incident_contro
         f.client.try_set_operator(&a, &Some(sink.clone())),
         Err(Ok(Error::Paused))
     );
+    assert_eq!(
+        f.client.try_set_payout_allowlist_enabled(&a, &true),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        f.client.try_add_payout_destination(&a, &sink),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        f.client.try_remove_payout_destination(&a, &sink),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        f.client.try_clear_payout_destinations(&a),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        f.client.try_set_operator_spend_limit(&a, &f.token, &100),
+        Err(Ok(Error::Paused))
+    );
     assert_eq!(f.client.try_close_account(&empty), Err(Ok(Error::Paused)));
     assert_eq!(
         f.client.try_deposit(&payer, &f.token, &f.w_address(a), &10),

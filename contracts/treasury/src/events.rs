@@ -160,3 +160,47 @@ pub struct AdminChanged {
     pub previous: Address,
     pub current: Address,
 }
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutAllowlistModeChanged {
+    #[topic]
+    pub account_id: u64,
+    pub enabled: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutDestinationAdded {
+    #[topic]
+    pub account_id: u64,
+    pub address: Address,
+    pub muxed_id: Option<u64>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutDestinationRemoved {
+    #[topic]
+    pub account_id: u64,
+    pub address: Address,
+    pub muxed_id: Option<u64>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutDestinationsCleared {
+    #[topic]
+    pub account_id: u64,
+    pub removed_count: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperatorSpendLimitUpdated {
+    #[topic]
+    pub account_id: u64,
+    #[topic]
+    pub token: Address,
+    pub max_per_op: i128,
+}

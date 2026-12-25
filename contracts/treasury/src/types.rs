@@ -19,6 +19,8 @@ pub enum DataKey {
     Balance(u64, Address),
     Liability(Address),
     TokenConfig(Address),
+    PayoutDestinations(u64),
+    OperatorSpendLimit(u64, Address),
 }
 
 /// Lifecycle state of a registered sub-account.
@@ -44,8 +46,29 @@ pub struct Account {
     pub operator: Option<Address>,
     pub label: Option<String>,
     pub status: AccountStatus,
+    pub payout_allowlist_enabled: bool,
     pub active_token_count: u32,
     pub opened_at_ledger: u32,
+}
+
+/// Normalized outbound beneficiary entry on a sub-account's payout allowlist.
+/// Decomposing `MuxedAddress` into `(address, muxed_id)` keeps persistent
+/// storage compatible with Soroban's key/value constraints while pinning the
+/// exact SEP-23 `M...` or CAP-0084 `W...` memo id against memo-swap attacks.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutTarget {
+    pub address: Address,
+    pub muxed_id: Option<u64>,
+}
+
+impl PayoutTarget {
+    pub fn from_muxed(dest: &MuxedAddress) -> Self {
+        Self {
+            address: dest.address(),
+            muxed_id: dest.id(),
+        }
+    }
 }
 
 /// Pair of routing id and account metadata returned by paginated directory queries.

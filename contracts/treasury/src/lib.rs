@@ -27,7 +27,8 @@ mod test;
 
 pub use errors::Error;
 pub use types::{
-    Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout, TokenConfig,
+    Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout, PayoutTarget,
+    TokenConfig,
 };
 
 use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, String, Vec};
@@ -35,8 +36,9 @@ use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, Str
 use events::{
     AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
     AdminProposed, AllowlistModeChanged, Attributed, Deposited, InternalTransferred,
-    OperatorUpdated, PauseChanged, TokenConfigRemoved, TokenConfigured, UnattributedSwept,
-    Withdrawn,
+    OperatorSpendLimitUpdated, OperatorUpdated, PauseChanged, PayoutAllowlistModeChanged,
+    PayoutDestinationAdded, PayoutDestinationRemoved, PayoutDestinationsCleared,
+    TokenConfigRemoved, TokenConfigured, UnattributedSwept, Withdrawn,
 };
 
 #[contract]
@@ -79,11 +81,28 @@ impl Treasury {
         let previous_owner = core::mem::replace(&mut account.owner, new_owner.clone());
         storage::remove_owner_account(&env, &previous_owner, id);
         let cleared_operator = account.operator.take().is_some();
+        let cleared_allowlist_mode = account.payout_allowlist_enabled;
+        account.payout_allowlist_enabled = false;
+        let removed_destinations = storage::clear_payout_destinations(&env, id);
         storage::save_account(&env, id, &account);
         if cleared_operator {
             OperatorUpdated {
                 account_id: id,
                 operator: None,
+            }
+            .publish(&env);
+        }
+        if cleared_allowlist_mode {
+            PayoutAllowlistModeChanged {
+                account_id: id,
+                enabled: false,
+            }
+            .publish(&env);
+        }
+        if removed_destinations > 0 {
+            PayoutDestinationsCleared {
+                account_id: id,
+                removed_count: removed_destinations,
             }
             .publish(&env);
         }
@@ -189,12 +208,29 @@ impl Treasury {
             return Err(Error::NonZeroBalance);
         }
         let cleared_operator = account.operator.take().is_some();
+        let cleared_allowlist_mode = account.payout_allowlist_enabled;
+        account.payout_allowlist_enabled = false;
+        let removed_destinations = storage::clear_payout_destinations(&env, id);
         account.status = AccountStatus::Closed;
         storage::save_account(&env, id, &account);
         if cleared_operator {
             OperatorUpdated {
                 account_id: id,
                 operator: None,
+            }
+            .publish(&env);
+        }
+        if cleared_allowlist_mode {
+            PayoutAllowlistModeChanged {
+                account_id: id,
+                enabled: false,
+            }
+            .publish(&env);
+        }
+        if removed_destinations > 0 {
+            PayoutDestinationsCleared {
+                account_id: id,
+                removed_count: removed_destinations,
             }
             .publish(&env);
         }
@@ -224,6 +260,143 @@ impl Treasury {
     /// returning up to `limit` (`1..=50`) entries.
     pub fn accounts_page(env: Env, start_id: u64, limit: u32) -> Result<Vec<AccountEntry>, Error> {
         storage::accounts_page(&env, start_id, limit)
+    }
+
+    // ---------------------------------------- payout allowlist & spend caps
+
+    /// Enables or disables strict outbound beneficiary checking on active
+    /// sub-account `id`. When enabled, `withdraw`, `withdraw_as`,
+    /// `withdraw_batch` and `transfer_internal` accept only destinations whose
+    /// exact `(address, muxed_id)` pair has been registered by the owner.
+    pub fn set_payout_allowlist_enabled(env: Env, id: u64, enabled: bool) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let mut account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        account.payout_allowlist_enabled = enabled;
+        storage::save_account(&env, id, &account);
+        PayoutAllowlistModeChanged {
+            account_id: id,
+            enabled,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Registers an approved outbound `(address, muxed_id)` beneficiary on
+    /// active sub-account `id`. Owner-only; rejects duplicate entries,
+    /// unmuxed/self-referential treasury targets, and lists beyond
+    /// `MAX_PAYOUT_DESTINATIONS`. Returns the updated allowlist count.
+    pub fn add_payout_destination(
+        env: Env,
+        id: u64,
+        destination: MuxedAddress,
+    ) -> Result<u32, Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        let (target, count) = storage::add_payout_destination(&env, id, &destination)?;
+        PayoutDestinationAdded {
+            account_id: id,
+            address: target.address,
+            muxed_id: target.muxed_id,
+        }
+        .publish(&env);
+        Ok(count)
+    }
+
+    /// Removes an `(address, muxed_id)` beneficiary from active sub-account
+    /// `id`'s payout allowlist. Owner-only. Returns the remaining count.
+    pub fn remove_payout_destination(
+        env: Env,
+        id: u64,
+        destination: MuxedAddress,
+    ) -> Result<u32, Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        let (target, remaining) = storage::remove_payout_destination(&env, id, &destination)?;
+        PayoutDestinationRemoved {
+            account_id: id,
+            address: target.address,
+            muxed_id: target.muxed_id,
+        }
+        .publish(&env);
+        Ok(remaining)
+    }
+
+    /// Clears all saved outbound payout destinations on active sub-account
+    /// `id`. Owner-only. Returns the number of entries removed.
+    pub fn clear_payout_destinations(env: Env, id: u64) -> Result<u32, Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        let removed_count = storage::clear_payout_destinations(&env, id);
+        PayoutDestinationsCleared {
+            account_id: id,
+            removed_count,
+        }
+        .publish(&env);
+        Ok(removed_count)
+    }
+
+    pub fn is_payout_allowlist_enabled(env: Env, id: u64) -> Result<bool, Error> {
+        Ok(storage::load_account(&env, id)?.payout_allowlist_enabled)
+    }
+
+    pub fn payout_destinations(env: Env, id: u64) -> Result<Vec<PayoutTarget>, Error> {
+        storage::load_account(&env, id)?;
+        Ok(storage::payout_destinations(&env, id))
+    }
+
+    pub fn is_payout_destination_allowed(
+        env: Env,
+        id: u64,
+        destination: MuxedAddress,
+    ) -> Result<bool, Error> {
+        let account = storage::load_account(&env, id)?;
+        Ok(storage::is_payout_destination_allowed(
+            &env,
+            id,
+            &account,
+            &destination,
+        ))
+    }
+
+    /// Sets a per-operation spend ceiling for delegated `operator` calls on
+    /// active sub-account `id` in `token` (`0` disables the ceiling). The
+    /// sub-account `owner` is never subject to this ceiling.
+    pub fn set_operator_spend_limit(
+        env: Env,
+        id: u64,
+        token: Address,
+        max_per_op: i128,
+    ) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        storage::set_operator_spend_limit(&env, id, &token, max_per_op)?;
+        OperatorSpendLimitUpdated {
+            account_id: id,
+            token,
+            max_per_op,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn operator_spend_limit(env: Env, id: u64, token: Address) -> Result<i128, Error> {
+        storage::load_account(&env, id)?;
+        Ok(storage::operator_spend_limit(&env, id, &token))
     }
 
     // ------------------------------------------------------------------ ledger
@@ -300,6 +473,7 @@ impl Treasury {
         let account = storage::load_account(&env, id)?;
         storage::require_account_active(&account)?;
         account.owner.require_auth();
+        storage::check_payout_allowed(&env, id, &account, &to)?;
         Self::execute_withdraw(&env, id, token, to, amount)
     }
 
@@ -321,6 +495,8 @@ impl Treasury {
         let account = storage::load_account(&env, id)?;
         storage::require_account_active(&account)?;
         storage::require_spender_authorized(&account, &caller)?;
+        storage::check_operator_spend_limit(&env, id, &account, &caller, &token, amount)?;
+        storage::check_payout_allowed(&env, id, &account, &to)?;
         Self::execute_withdraw(&env, id, token, to, amount)
     }
 
@@ -350,6 +526,10 @@ impl Treasury {
         let account = storage::load_account(&env, id)?;
         storage::require_account_active(&account)?;
         storage::require_spender_authorized(&account, &caller)?;
+        storage::check_operator_spend_limit(&env, id, &account, &caller, &token, total)?;
+        for leg in payouts.iter() {
+            storage::check_payout_allowed(&env, id, &account, &leg.to)?;
+        }
         storage::extend_instance(&env);
 
         // Effects before external interactions: debit the entire batch first.
@@ -404,6 +584,8 @@ impl Treasury {
         let from_account = storage::load_account(&env, from_id)?;
         storage::require_account_active(&from_account)?;
         storage::require_spender_authorized(&from_account, &caller)?;
+        storage::check_operator_spend_limit(&env, from_id, &from_account, &caller, &token, amount)?;
+        storage::check_payout_allowed(&env, from_id, &from_account, &to)?;
 
         let to_account = storage::load_account(&env, to_id)?;
         storage::require_account_active(&to_account)?;
@@ -693,6 +875,7 @@ impl Treasury {
             operator: None,
             label: label.clone(),
             status: AccountStatus::Active,
+            payout_allowlist_enabled: false,
             active_token_count: 0,
             opened_at_ledger: env.ledger().sequence(),
         };

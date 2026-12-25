@@ -1,7 +1,7 @@
-use soroban_sdk::{Address, Env, String, Vec};
+use soroban_sdk::{Address, Env, MuxedAddress, String, Vec};
 
 use crate::errors::Error;
-use crate::types::{Account, AccountEntry, AccountStatus, DataKey, TokenConfig};
+use crate::types::{Account, AccountEntry, AccountStatus, DataKey, PayoutTarget, TokenConfig};
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const INSTANCE_BUMP: u32 = 60 * DAY_IN_LEDGERS;
@@ -26,6 +26,10 @@ pub const MAX_PAGE_LIMIT: u32 = 50;
 /// Maximum number of items accepted by `attribute_batch`, `withdraw_batch` and
 /// `balances_of` in a single invocation.
 pub const MAX_BATCH_SIZE: u32 = 32;
+
+/// Maximum number of outbound `(address, muxed_id)` destinations stored in a
+/// single sub-account's payout allowlist.
+pub const MAX_PAYOUT_DESTINATIONS: u32 = 32;
 
 pub fn extend_instance(env: &Env) {
     env.storage()
@@ -293,6 +297,182 @@ pub fn accounts_page(env: &Env, start_id: u64, limit: u32) -> Result<Vec<Account
         cursor += 1;
     }
     Ok(page)
+}
+
+// --- outbound payout allowlist & operator spend caps -----------------------
+
+pub fn payout_destinations(env: &Env, id: u64) -> Vec<PayoutTarget> {
+    let key = DataKey::PayoutDestinations(id);
+    match env.storage().persistent().get::<_, Vec<PayoutTarget>>(&key) {
+        Some(list) => {
+            extend_persistent(env, &key);
+            list
+        }
+        None => Vec::new(env),
+    }
+}
+
+pub fn validate_payout_destination(
+    env: &Env,
+    source_id: u64,
+    destination: &MuxedAddress,
+) -> Result<PayoutTarget, Error> {
+    let target = PayoutTarget::from_muxed(destination);
+    if target.address == env.current_contract_address() {
+        match target.muxed_id {
+            None => return Err(Error::NotMuxed),
+            Some(0) => return Err(Error::UnknownAccount),
+            Some(dest_id) if dest_id == source_id => return Err(Error::SelfTransfer),
+            Some(_) => {}
+        }
+    }
+    Ok(target)
+}
+
+pub fn add_payout_destination(
+    env: &Env,
+    id: u64,
+    destination: &MuxedAddress,
+) -> Result<(PayoutTarget, u32), Error> {
+    let target = validate_payout_destination(env, id, destination)?;
+    let mut list = payout_destinations(env, id);
+    for existing in list.iter() {
+        if existing == target {
+            return Err(Error::DuplicatePayoutDestination);
+        }
+    }
+    if list.len() >= MAX_PAYOUT_DESTINATIONS {
+        return Err(Error::PayoutDestinationLimit);
+    }
+    list.push_back(target.clone());
+    let len = list.len();
+    let key = DataKey::PayoutDestinations(id);
+    env.storage().persistent().set(&key, &list);
+    extend_persistent(env, &key);
+    Ok((target, len))
+}
+
+pub fn remove_payout_destination(
+    env: &Env,
+    id: u64,
+    destination: &MuxedAddress,
+) -> Result<(PayoutTarget, u32), Error> {
+    let target = PayoutTarget::from_muxed(destination);
+    let list = payout_destinations(env, id);
+    let mut updated = Vec::new(env);
+    let mut found = false;
+    for existing in list.iter() {
+        if existing == target {
+            found = true;
+        } else {
+            updated.push_back(existing);
+        }
+    }
+    if !found {
+        return Err(Error::PayoutDestinationNotFound);
+    }
+    let remaining = updated.len();
+    let key = DataKey::PayoutDestinations(id);
+    if updated.is_empty() {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &updated);
+        extend_persistent(env, &key);
+    }
+    Ok((target, remaining))
+}
+
+pub fn clear_payout_destinations(env: &Env, id: u64) -> u32 {
+    let key = DataKey::PayoutDestinations(id);
+    match env.storage().persistent().get::<_, Vec<PayoutTarget>>(&key) {
+        Some(list) => {
+            let removed = list.len();
+            env.storage().persistent().remove(&key);
+            removed
+        }
+        None => 0,
+    }
+}
+
+pub fn is_payout_destination_allowed(
+    env: &Env,
+    id: u64,
+    account: &Account,
+    destination: &MuxedAddress,
+) -> bool {
+    if !account.payout_allowlist_enabled {
+        return true;
+    }
+    let target = PayoutTarget::from_muxed(destination);
+    let list = payout_destinations(env, id);
+    for existing in list.iter() {
+        if existing == target {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn check_payout_allowed(
+    env: &Env,
+    id: u64,
+    account: &Account,
+    destination: &MuxedAddress,
+) -> Result<(), Error> {
+    if is_payout_destination_allowed(env, id, account, destination) {
+        Ok(())
+    } else {
+        Err(Error::PayoutDestinationNotAllowed)
+    }
+}
+
+pub fn operator_spend_limit(env: &Env, id: u64, token: &Address) -> i128 {
+    let key = DataKey::OperatorSpendLimit(id, token.clone());
+    match env.storage().persistent().get::<_, i128>(&key) {
+        Some(limit) => {
+            extend_persistent(env, &key);
+            limit
+        }
+        None => 0,
+    }
+}
+
+pub fn set_operator_spend_limit(
+    env: &Env,
+    id: u64,
+    token: &Address,
+    max_per_op: i128,
+) -> Result<(), Error> {
+    if max_per_op < 0 {
+        return Err(Error::InvalidSpendLimit);
+    }
+    let key = DataKey::OperatorSpendLimit(id, token.clone());
+    if max_per_op == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &max_per_op);
+        extend_persistent(env, &key);
+    }
+    Ok(())
+}
+
+pub fn check_operator_spend_limit(
+    env: &Env,
+    id: u64,
+    account: &Account,
+    caller: &Address,
+    token: &Address,
+    amount: i128,
+) -> Result<(), Error> {
+    if *caller == account.owner {
+        return Ok(());
+    }
+    let limit = operator_spend_limit(env, id, token);
+    if limit > 0 && amount > limit {
+        Err(Error::OperatorSpendLimitExceeded)
+    } else {
+        Ok(())
+    }
 }
 
 // --- ledger ----------------------------------------------------------------
