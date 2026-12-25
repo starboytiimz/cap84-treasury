@@ -13,6 +13,7 @@ mod registry;
 mod settlements;
 mod strkey_vectors;
 mod withdraw;
+mod xdr_vectors;
 
 use soroban_sdk::{
     testutils::{Address as _, MuxedAddress as _},
