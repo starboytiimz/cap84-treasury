@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, String};
+use soroban_sdk::{contractevent, Address, BytesN, String};
 
 use crate::types::AccountStatus;
 
@@ -203,4 +203,17 @@ pub struct OperatorSpendLimitUpdated {
     #[topic]
     pub token: Address,
     pub max_per_op: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttributedWithRef {
+    #[topic]
+    pub external_ref: BytesN<32>,
+    #[topic]
+    pub account_id: u64,
+    #[topic]
+    pub token: Address,
+    pub amount: i128,
+    pub balance: i128,
 }

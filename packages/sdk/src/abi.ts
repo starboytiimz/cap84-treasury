@@ -9,6 +9,7 @@ export const MAX_ACCOUNTS_PER_OWNER = 256;
 export const MAX_PAGE_LIMIT = 50;
 export const MAX_BATCH_SIZE = 32;
 export const MAX_PAYOUT_DESTINATIONS = 32;
+export const MAX_TRACKED_TOKENS = 64;
 
 /**
  * Public `#[contracterror]` codes from `contracts/treasury/src/errors.rs`.
@@ -48,6 +49,9 @@ export const TreasuryErrorCode = {
   PayoutDestinationLimit: 31,
   OperatorSpendLimitExceeded: 32,
   InvalidSpendLimit: 33,
+  DuplicateAttributionRef: 34,
+  ZeroAttributionRef: 35,
+  TrackedTokenLimit: 36,
 } as const;
 
 export type TreasuryErrorName = keyof typeof TreasuryErrorCode;
@@ -98,6 +102,10 @@ const ERROR_DESCRIPTIONS: Record<TreasuryErrorName, string> = {
   OperatorSpendLimitExceeded:
     "Delegated operator operation exceeds the owner-configured per-operation token spend cap.",
   InvalidSpendLimit: "Operator spend limit must be non-negative (0 disables the cap).",
+  DuplicateAttributionRef:
+    "External transfer reference has already been attributed or appears twice in the same batch.",
+  ZeroAttributionRef: "External attribution reference cannot be 32 zero bytes.",
+  TrackedTokenLimit: "Tracked token directory has reached MAX_TRACKED_TOKENS (64 tokens).",
 };
 
 const ERROR_BY_CODE: ReadonlyMap<number, TreasuryErrorInfo> = new Map(
@@ -159,6 +167,34 @@ export interface TokenConfigRecord {
 export interface AttributionItemInput {
   readonly accountId: bigint;
   readonly amount: bigint;
+}
+
+export interface MuxedDepositInput {
+  readonly to: string;
+  readonly amount: bigint;
+}
+
+export interface RefAttributionItemInput {
+  readonly externalRef: Uint8Array;
+  readonly accountId: bigint;
+  readonly amount: bigint;
+}
+
+export interface AttributionReceiptRecord {
+  readonly accountId: bigint;
+  readonly token: string;
+  readonly amount: bigint;
+  readonly attributedAtLedger: number;
+}
+
+export interface TokenSnapshotRecord {
+  readonly token: string;
+  readonly held: bigint;
+  readonly liability: bigint;
+  readonly unattributed: bigint;
+  readonly allowed: boolean;
+  readonly minDeposit: bigint;
+  readonly maxDeposit: bigint;
 }
 
 export interface PayoutInput {
@@ -307,6 +343,12 @@ export const TREASURY_EVENTS = {
     rustStruct: "OperatorSpendLimitUpdated",
     indexedTopics: ["account_id", "token"],
     dataFields: ["max_per_op"],
+  },
+  attributed_with_ref: {
+    topic0: "attributed_with_ref",
+    rustStruct: "AttributedWithRef",
+    indexedTopics: ["external_ref", "account_id", "token"],
+    dataFields: ["amount", "balance"],
   },
 } as const satisfies Record<string, TreasuryEventSpec>;
 

@@ -73,4 +73,10 @@ pub enum Error {
     OperatorSpendLimitExceeded = 32,
     /// Operator spend limit cannot be negative (`0` disables the cap).
     InvalidSpendLimit = 33,
+    /// The external transfer reference has already been attributed (or is duplicated in a batch).
+    DuplicateAttributionRef = 34,
+    /// External attribution references cannot be all-zero bytes.
+    ZeroAttributionRef = 35,
+    /// On-chain tracked token directory has reached `MAX_TRACKED_TOKENS`.
+    TrackedTokenLimit = 36,
 }

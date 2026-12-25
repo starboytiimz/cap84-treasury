@@ -1,7 +1,9 @@
-use soroban_sdk::{Address, Env, MuxedAddress, String, Vec};
+use soroban_sdk::{Address, BytesN, Env, MuxedAddress, String, Vec};
 
 use crate::errors::Error;
-use crate::types::{Account, AccountEntry, AccountStatus, DataKey, PayoutTarget, TokenConfig};
+use crate::types::{
+    Account, AccountEntry, AccountStatus, AttributionReceipt, DataKey, PayoutTarget, TokenConfig,
+};
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const INSTANCE_BUMP: u32 = 60 * DAY_IN_LEDGERS;
@@ -30,6 +32,9 @@ pub const MAX_BATCH_SIZE: u32 = 32;
 /// Maximum number of outbound `(address, muxed_id)` destinations stored in a
 /// single sub-account's payout allowlist.
 pub const MAX_PAYOUT_DESTINATIONS: u32 = 32;
+
+/// Maximum number of distinct SEP-41 token contracts indexed in `TrackedTokens`.
+pub const MAX_TRACKED_TOKENS: u32 = 64;
 
 pub fn extend_instance(env: &Env) {
     env.storage()
@@ -135,6 +140,45 @@ pub fn remove_token_config(env: &Env, token: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::TokenConfig(token.clone()));
+}
+
+pub fn effective_token_policy(env: &Env, token: &Address) -> TokenConfig {
+    match token_config(env, token) {
+        Some(cfg) => cfg,
+        None => TokenConfig {
+            allowed: !is_allowlist_enabled(env),
+            min_deposit: 0,
+            max_deposit: 0,
+        },
+    }
+}
+
+pub fn tracked_tokens(env: &Env) -> Vec<Address> {
+    let key = DataKey::TrackedTokens;
+    match env.storage().persistent().get::<_, Vec<Address>>(&key) {
+        Some(list) => {
+            extend_persistent(env, &key);
+            list
+        }
+        None => Vec::new(env),
+    }
+}
+
+pub fn track_token(env: &Env, token: &Address) -> Result<(), Error> {
+    let mut list = tracked_tokens(env);
+    for existing in list.iter() {
+        if existing == *token {
+            return Ok(());
+        }
+    }
+    if list.len() >= MAX_TRACKED_TOKENS {
+        return Err(Error::TrackedTokenLimit);
+    }
+    list.push_back(token.clone());
+    let key = DataKey::TrackedTokens;
+    env.storage().persistent().set(&key, &list);
+    extend_persistent(env, &key);
+    Ok(())
 }
 
 pub fn check_deposit_policy(env: &Env, token: &Address, amount: i128) -> Result<(), Error> {
@@ -473,6 +517,51 @@ pub fn check_operator_spend_limit(
     } else {
         Ok(())
     }
+}
+
+// --- idempotent attribution receipts ---------------------------------------
+
+pub fn validate_attribution_ref(external_ref: &BytesN<32>) -> Result<(), Error> {
+    if external_ref.to_array() == [0u8; 32] {
+        Err(Error::ZeroAttributionRef)
+    } else {
+        Ok(())
+    }
+}
+
+pub fn has_attribution_receipt(env: &Env, external_ref: &BytesN<32>) -> bool {
+    let key = DataKey::AttributionReceipt(external_ref.clone());
+    if env.storage().persistent().has(&key) {
+        extend_persistent(env, &key);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn attribution_receipt(env: &Env, external_ref: &BytesN<32>) -> Option<AttributionReceipt> {
+    let key = DataKey::AttributionReceipt(external_ref.clone());
+    match env
+        .storage()
+        .persistent()
+        .get::<_, AttributionReceipt>(&key)
+    {
+        Some(receipt) => {
+            extend_persistent(env, &key);
+            Some(receipt)
+        }
+        None => None,
+    }
+}
+
+pub fn save_attribution_receipt(
+    env: &Env,
+    external_ref: &BytesN<32>,
+    receipt: &AttributionReceipt,
+) {
+    let key = DataKey::AttributionReceipt(external_ref.clone());
+    env.storage().persistent().set(&key, receipt);
+    extend_persistent(env, &key);
 }
 
 // --- ledger ----------------------------------------------------------------

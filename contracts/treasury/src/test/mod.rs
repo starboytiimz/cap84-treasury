@@ -2,6 +2,7 @@
 //! Contract so deposits exercise the real CAP-0084 `to_muxed_id` token path.
 
 mod admin;
+mod batch_and_receipts;
 mod deposit;
 mod invariants;
 mod lifecycle;

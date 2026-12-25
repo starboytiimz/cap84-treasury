@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, MuxedAddress, String};
+use soroban_sdk::{contracttype, Address, BytesN, MuxedAddress, String};
 
 /// Storage keys. `Admin`, `PendingAdmin`, `Paused` and `NextAccountId` live in
 /// instance storage; the rest live in persistent storage and are TTL-bumped on
@@ -21,6 +21,8 @@ pub enum DataKey {
     TokenConfig(Address),
     PayoutDestinations(u64),
     OperatorSpendLimit(u64, Address),
+    AttributionReceipt(BytesN<32>),
+    TrackedTokens,
 }
 
 /// Lifecycle state of a registered sub-account.
@@ -106,5 +108,46 @@ pub struct TokenConfig {
     /// Minimum single deposit (`0` disables the floor beyond `> 0`).
     pub min_deposit: i128,
     /// Maximum single deposit (`0` means uncapped).
+    pub max_deposit: i128,
+}
+
+/// One inbound CAP-0084 `W...` deposit leg inside a `deposit_batch` call.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MuxedDeposit {
+    pub to: MuxedAddress,
+    pub amount: i128,
+}
+
+/// One replay-protected credit entry inside an `attribute_batch_with_ref` call.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefAttributionItem {
+    pub external_ref: BytesN<32>,
+    pub account_id: u64,
+    pub amount: i128,
+}
+
+/// Immutable on-chain receipt linking an off-chain SEP-41 `W...` transfer
+/// reference (`BytesN<32>`) to its reconciled sub-account credit.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttributionReceipt {
+    pub account_id: u64,
+    pub token: Address,
+    pub amount: i128,
+    pub attributed_at_ledger: u32,
+}
+
+/// Consolidated solvency and deposit-policy snapshot for a SEP-41 token.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenSnapshot {
+    pub token: Address,
+    pub held: i128,
+    pub liability: i128,
+    pub unattributed: i128,
+    pub allowed: bool,
+    pub min_deposit: i128,
     pub max_deposit: i128,
 }

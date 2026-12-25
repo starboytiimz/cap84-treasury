@@ -27,18 +27,18 @@ mod test;
 
 pub use errors::Error;
 pub use types::{
-    Account, AccountEntry, AccountStatus, AttributionItem, DataKey, Payout, PayoutTarget,
-    TokenConfig,
+    Account, AccountEntry, AccountStatus, AttributionItem, AttributionReceipt, DataKey,
+    MuxedDeposit, Payout, PayoutTarget, RefAttributionItem, TokenConfig, TokenSnapshot,
 };
 
-use soroban_sdk::{contract, contractimpl, token, Address, Env, MuxedAddress, String, Vec};
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Vec};
 
 use events::{
     AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
-    AdminProposed, AllowlistModeChanged, Attributed, Deposited, InternalTransferred,
-    OperatorSpendLimitUpdated, OperatorUpdated, PauseChanged, PayoutAllowlistModeChanged,
-    PayoutDestinationAdded, PayoutDestinationRemoved, PayoutDestinationsCleared,
-    TokenConfigRemoved, TokenConfigured, UnattributedSwept, Withdrawn,
+    AdminProposed, AllowlistModeChanged, Attributed, AttributedWithRef, Deposited,
+    InternalTransferred, OperatorSpendLimitUpdated, OperatorUpdated, PauseChanged,
+    PayoutAllowlistModeChanged, PayoutDestinationAdded, PayoutDestinationRemoved,
+    PayoutDestinationsCleared, TokenConfigRemoved, TokenConfigured, UnattributedSwept, Withdrawn,
 };
 
 #[contract]
@@ -431,6 +431,7 @@ impl Treasury {
         let account = storage::load_account(&env, id)?;
         storage::require_account_active(&account)?;
         storage::check_deposit_policy(&env, &token, amount)?;
+        storage::track_token(&env, &token)?;
         storage::extend_instance(&env);
 
         let client = token::TokenClient::new(&env, &token);
@@ -454,6 +455,78 @@ impl Treasury {
         }
         .publish(&env);
         Ok(balance)
+    }
+
+    /// Atomically pulls `1..=MAX_BATCH_SIZE` CAP-0084 `W...` deposits of
+    /// `token` from `from` and credits each target sub-account. Every leg is
+    /// validated against routing and per-token deposit bounds before any
+    /// external call, and each transfer forwards its `W...` destination so
+    /// SEP-41 token events retain `to_muxed_id`. Returns the batch total.
+    pub fn deposit_batch(
+        env: Env,
+        from: Address,
+        token: Address,
+        deposits: Vec<MuxedDeposit>,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        from.require_auth();
+        Self::validate_batch_len(deposits.len())?;
+
+        let treasury = env.current_contract_address();
+        let mut total: i128 = 0;
+        for leg in deposits.iter() {
+            if leg.amount <= 0 {
+                return Err(Error::InvalidAmount);
+            }
+            let id = leg.to.id().ok_or(Error::NotMuxed)?;
+            if leg.to.address() != treasury {
+                return Err(Error::WrongTreasury);
+            }
+            let account = storage::load_account(&env, id)?;
+            storage::require_account_active(&account)?;
+            storage::check_deposit_policy(&env, &token, leg.amount)?;
+            total = total
+                .checked_add(leg.amount)
+                .ok_or(Error::ArithmeticOverflow)?;
+        }
+
+        storage::track_token(&env, &token)?;
+        storage::extend_instance(&env);
+
+        let client = token::TokenClient::new(&env, &token);
+        let before_total = client.balance(&treasury);
+        for leg in deposits.iter() {
+            let before_leg = client.balance(&treasury);
+            client.transfer(&from, &leg.to, &leg.amount);
+            let leg_received = client
+                .balance(&treasury)
+                .checked_sub(before_leg)
+                .ok_or(Error::TransferMismatch)?;
+            if leg_received != leg.amount {
+                return Err(Error::TransferMismatch);
+            }
+        }
+        let total_received = client
+            .balance(&treasury)
+            .checked_sub(before_total)
+            .ok_or(Error::TransferMismatch)?;
+        if total_received != total {
+            return Err(Error::TransferMismatch);
+        }
+
+        for leg in deposits.iter() {
+            let id = leg.to.id().expect("validated muxed id");
+            let balance = storage::credit(&env, id, &token, leg.amount);
+            Deposited {
+                account_id: id,
+                token: token.clone(),
+                from: from.clone(),
+                amount: leg.amount,
+                balance,
+            }
+            .publish(&env);
+        }
+        Ok(total)
     }
 
     /// Pays `amount` of `token` out of active sub-account `id` to `to`.
@@ -625,6 +698,7 @@ impl Treasury {
         if amount > Self::unattributed(env.clone(), token.clone()) {
             return Err(Error::InsufficientUnattributed);
         }
+        storage::track_token(&env, &token)?;
         let balance = storage::credit(&env, id, &token, amount);
         Attributed {
             account_id: id,
@@ -664,6 +738,7 @@ impl Treasury {
         if total > Self::unattributed(env.clone(), token.clone()) {
             return Err(Error::InsufficientUnattributed);
         }
+        storage::track_token(&env, &token)?;
         storage::extend_instance(&env);
 
         for item in items.iter() {
@@ -677,6 +752,128 @@ impl Treasury {
             .publish(&env);
         }
         Ok(total)
+    }
+
+    /// Replay-safe attribution of a direct SEP-41 `W...` transfer keyed by a
+    /// deterministic 32-byte external event digest (`external_ref`). Records an
+    /// immutable `AttributionReceipt` so retried indexer submissions fail closed
+    /// with `DuplicateAttributionRef` rather than double-crediting.
+    pub fn attribute_with_ref(
+        env: Env,
+        token: Address,
+        external_ref: BytesN<32>,
+        id: u64,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        storage::validate_attribution_ref(&external_ref)?;
+        if storage::has_attribution_receipt(&env, &external_ref) {
+            return Err(Error::DuplicateAttributionRef);
+        }
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_not_closed(&account)?;
+        if amount > Self::unattributed(env.clone(), token.clone()) {
+            return Err(Error::InsufficientUnattributed);
+        }
+        storage::track_token(&env, &token)?;
+        storage::extend_instance(&env);
+
+        let receipt = AttributionReceipt {
+            account_id: id,
+            token: token.clone(),
+            amount,
+            attributed_at_ledger: env.ledger().sequence(),
+        };
+        storage::save_attribution_receipt(&env, &external_ref, &receipt);
+        let balance = storage::credit(&env, id, &token, amount);
+        AttributedWithRef {
+            external_ref,
+            account_id: id,
+            token,
+            amount,
+            balance,
+        }
+        .publish(&env);
+        Ok(balance)
+    }
+
+    /// Atomically attributes `1..=MAX_BATCH_SIZE` direct SEP-41 `W...`
+    /// transfers with per-item `BytesN<32>` idempotency keys. Rejects duplicate
+    /// references both against prior ledgers and within the submitted batch
+    /// before mutating any state.
+    pub fn attribute_batch_with_ref(
+        env: Env,
+        token: Address,
+        items: Vec<RefAttributionItem>,
+    ) -> Result<i128, Error> {
+        storage::require_not_paused(&env)?;
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        let len = items.len();
+        Self::validate_batch_len(len)?;
+
+        let mut total: i128 = 0;
+        for idx in 0..len {
+            let item = items.get(idx).expect("index within len");
+            storage::validate_attribution_ref(&item.external_ref)?;
+            if storage::has_attribution_receipt(&env, &item.external_ref) {
+                return Err(Error::DuplicateAttributionRef);
+            }
+            for prev_idx in 0..idx {
+                let prev = items.get(prev_idx).expect("prev_idx < idx");
+                if prev.external_ref == item.external_ref {
+                    return Err(Error::DuplicateAttributionRef);
+                }
+            }
+            if item.amount <= 0 {
+                return Err(Error::InvalidAmount);
+            }
+            let account = storage::load_account(&env, item.account_id)?;
+            storage::require_account_not_closed(&account)?;
+            total = total
+                .checked_add(item.amount)
+                .ok_or(Error::ArithmeticOverflow)?;
+        }
+
+        if total > Self::unattributed(env.clone(), token.clone()) {
+            return Err(Error::InsufficientUnattributed);
+        }
+        storage::track_token(&env, &token)?;
+        storage::extend_instance(&env);
+
+        let ledger_seq = env.ledger().sequence();
+        for item in items.iter() {
+            let receipt = AttributionReceipt {
+                account_id: item.account_id,
+                token: token.clone(),
+                amount: item.amount,
+                attributed_at_ledger: ledger_seq,
+            };
+            storage::save_attribution_receipt(&env, &item.external_ref, &receipt);
+            let balance = storage::credit(&env, item.account_id, &token, item.amount);
+            AttributedWithRef {
+                external_ref: item.external_ref,
+                account_id: item.account_id,
+                token: token.clone(),
+                amount: item.amount,
+                balance,
+            }
+            .publish(&env);
+        }
+        Ok(total)
+    }
+
+    pub fn is_ref_attributed(env: Env, external_ref: BytesN<32>) -> bool {
+        storage::has_attribution_receipt(&env, &external_ref)
+    }
+
+    pub fn attribution_receipt(env: Env, external_ref: BytesN<32>) -> Option<AttributionReceipt> {
+        storage::attribution_receipt(&env, &external_ref)
     }
 
     /// Ledger balance of sub-account `id` in `token`.
@@ -773,6 +970,29 @@ impl Treasury {
         storage::token_config(&env, &token)
     }
 
+    /// Lists every distinct SEP-41 token contract configured or credited in
+    /// this treasury, in first-seen order.
+    pub fn tracked_tokens(env: Env) -> Vec<Address> {
+        storage::tracked_tokens(&env)
+    }
+
+    /// Returns a single-call solvency and effective deposit-policy snapshot for
+    /// `token`.
+    pub fn token_snapshot(env: Env, token: Address) -> TokenSnapshot {
+        Self::build_token_snapshot(&env, token)
+    }
+
+    /// Returns solvency and effective deposit-policy snapshots across
+    /// `1..=MAX_BATCH_SIZE` requested tokens in order.
+    pub fn token_snapshots(env: Env, tokens: Vec<Address>) -> Result<Vec<TokenSnapshot>, Error> {
+        Self::validate_batch_len(tokens.len())?;
+        let mut out = Vec::new(&env);
+        for tok in tokens.iter() {
+            out.push_back(Self::build_token_snapshot(&env, tok));
+        }
+        Ok(out)
+    }
+
     /// Sets per-token deposit admission policy (allow/deny and min/max bounds).
     /// Admin-only; never restricts withdrawals or internal transfers of already
     /// credited sub-account balances.
@@ -780,6 +1000,7 @@ impl Treasury {
         let admin = storage::admin(&env);
         admin.require_auth();
         storage::validate_token_config(&config)?;
+        storage::track_token(&env, &token)?;
         storage::extend_instance(&env);
         storage::save_token_config(&env, &token, &config);
         TokenConfigured {
@@ -928,5 +1149,20 @@ impl Treasury {
         storage::extend_instance(env);
         storage::set_paused(env, paused);
         PauseChanged { paused, admin }.publish(env);
+    }
+
+    fn build_token_snapshot(env: &Env, token: Address) -> TokenSnapshot {
+        let held = token::TokenClient::new(env, &token).balance(&env.current_contract_address());
+        let liability = storage::liability(env, &token);
+        let policy = storage::effective_token_policy(env, &token);
+        TokenSnapshot {
+            token,
+            held,
+            liability,
+            unattributed: held - liability,
+            allowed: policy.allowed,
+            min_deposit: policy.min_deposit,
+            max_deposit: policy.max_deposit,
+        }
     }
 }

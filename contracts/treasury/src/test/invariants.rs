@@ -10,11 +10,14 @@ use soroban_sdk::{
         Address as _, Ledger as _, MockAuth, MockAuthInvoke, MuxedAddress as _,
     },
     token::{StellarAssetClient, TokenClient},
-    vec, Address, IntoVal, MuxedAddress, String,
+    vec, Address, BytesN, IntoVal, MuxedAddress, String,
 };
 
 use super::Fixture;
-use crate::{AccountStatus, AttributionItem, DataKey, Error, Payout, TokenConfig};
+use crate::{
+    AccountStatus, AttributionItem, DataKey, Error, MuxedDeposit, Payout, RefAttributionItem,
+    TokenConfig,
+};
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 
@@ -511,6 +514,20 @@ fn pause_matrix_blocks_all_fourteen_settlement_paths_and_permits_incident_contro
         Err(Ok(Error::Paused))
     );
     assert_eq!(
+        f.client.try_deposit_batch(
+            &payer,
+            &f.token,
+            &vec![
+                &f.env,
+                MuxedDeposit {
+                    to: f.w_address(a),
+                    amount: 10,
+                },
+            ],
+        ),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
         f.client.try_withdraw(&a, &f.token, &sink, &10),
         Err(Ok(Error::Paused))
     );
@@ -548,6 +565,26 @@ fn pause_matrix_blocks_all_fourteen_settlement_paths_and_permits_incident_contro
             &vec![
                 &f.env,
                 AttributionItem {
+                    account_id: b,
+                    amount: 10,
+                },
+            ],
+        ),
+        Err(Ok(Error::Paused))
+    );
+    let sample_ref = BytesN::from_array(&f.env, &[7u8; 32]);
+    assert_eq!(
+        f.client
+            .try_attribute_with_ref(&f.token, &sample_ref, &b, &10),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        f.client.try_attribute_batch_with_ref(
+            &f.token,
+            &vec![
+                &f.env,
+                RefAttributionItem {
+                    external_ref: sample_ref,
                     account_id: b,
                     amount: 10,
                 },
