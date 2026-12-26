@@ -42,7 +42,7 @@ pub fn extend_instance(env: &Env) {
         .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_BUMP);
 }
 
-fn extend_persistent(env: &Env, key: &DataKey) {
+pub(crate) fn extend_persistent(env: &Env, key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
@@ -444,13 +444,21 @@ pub fn is_payout_destination_allowed(
     account: &Account,
     destination: &MuxedAddress,
 ) -> bool {
+    is_payout_target_allowed(env, id, account, &PayoutTarget::from_muxed(destination))
+}
+
+pub fn is_payout_target_allowed(
+    env: &Env,
+    id: u64,
+    account: &Account,
+    target: &PayoutTarget,
+) -> bool {
     if !account.payout_allowlist_enabled {
         return true;
     }
-    let target = PayoutTarget::from_muxed(destination);
     let list = payout_destinations(env, id);
     for existing in list.iter() {
-        if existing == target {
+        if &existing == target {
             return true;
         }
     }

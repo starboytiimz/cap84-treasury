@@ -10,6 +10,7 @@ export const MAX_PAGE_LIMIT = 50;
 export const MAX_BATCH_SIZE = 32;
 export const MAX_PAYOUT_DESTINATIONS = 32;
 export const MAX_TRACKED_TOKENS = 64;
+export const MAX_SPLIT_FEE_BPS = 1_000;
 
 /**
  * Public `#[contracterror]` codes from `contracts/treasury/src/errors.rs`.
@@ -52,6 +53,9 @@ export const TreasuryErrorCode = {
   DuplicateAttributionRef: 34,
   ZeroAttributionRef: 35,
   TrackedTokenLimit: 36,
+  InvalidSplitRule: 37,
+  SplitRuleMissing: 38,
+  SweepLimitExceeded: 39,
 } as const;
 
 export type TreasuryErrorName = keyof typeof TreasuryErrorCode;
@@ -101,11 +105,14 @@ const ERROR_DESCRIPTIONS: Record<TreasuryErrorName, string> = {
     "Sub-account payout allowlist has reached MAX_PAYOUT_DESTINATIONS (32 entries).",
   OperatorSpendLimitExceeded:
     "Delegated operator operation exceeds the owner-configured per-operation token spend cap.",
-  InvalidSpendLimit: "Operator spend limit must be non-negative (0 disables the cap).",
+  InvalidSpendLimit: "Operator spend and sweep limits must be non-negative (0 disables the cap).",
   DuplicateAttributionRef:
     "External transfer reference has already been attributed or appears twice in the same batch.",
   ZeroAttributionRef: "External attribution reference cannot be 32 zero bytes.",
   TrackedTokenLimit: "Tracked token directory has reached MAX_TRACKED_TOKENS (64 tokens).",
+  InvalidSplitRule: "Split weights, recipient uniqueness, or fee ceiling are invalid.",
+  SplitRuleMissing: "No split rule is configured for the source account.",
+  SweepLimitExceeded: "Recovery exceeds the configured per-operation sweep ceiling.",
 };
 
 const ERROR_BY_CODE: ReadonlyMap<number, TreasuryErrorInfo> = new Map(
@@ -349,6 +356,18 @@ export const TREASURY_EVENTS = {
     rustStruct: "AttributedWithRef",
     indexedTopics: ["external_ref", "account_id", "token"],
     dataFields: ["amount", "balance"],
+  },
+  split_rule_updated: {
+    topic0: "split_rule_updated",
+    rustStruct: "SplitRuleUpdated",
+    indexedTopics: ["account_id"],
+    dataFields: ["enabled"],
+  },
+  sweep_limit_updated: {
+    topic0: "sweep_limit_updated",
+    rustStruct: "SweepLimitUpdated",
+    indexedTopics: ["token"],
+    dataFields: ["max_per_op", "admin"],
   },
 } as const satisfies Record<string, TreasuryEventSpec>;
 

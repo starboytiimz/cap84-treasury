@@ -16,4 +16,5 @@ doctest = false
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 soroban-sdk = { workspace = true, features = ["testutils"] }

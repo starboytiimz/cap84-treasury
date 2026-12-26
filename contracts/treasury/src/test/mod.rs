@@ -11,6 +11,7 @@ mod payout_controls;
 mod policy;
 mod registry;
 mod settlements;
+mod splits;
 mod strkey_vectors;
 mod withdraw;
 mod xdr_vectors;

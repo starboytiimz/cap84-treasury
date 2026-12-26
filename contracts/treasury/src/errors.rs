@@ -71,7 +71,7 @@ pub enum Error {
     PayoutDestinationLimit = 31,
     /// Delegated operator operation exceeds the owner-configured per-operation token spend cap.
     OperatorSpendLimitExceeded = 32,
-    /// Operator spend limit cannot be negative (`0` disables the cap).
+    /// Spend and sweep limits cannot be negative (`0` disables the cap).
     InvalidSpendLimit = 33,
     /// The external transfer reference has already been attributed (or is duplicated in a batch).
     DuplicateAttributionRef = 34,
@@ -79,4 +79,10 @@ pub enum Error {
     ZeroAttributionRef = 35,
     /// On-chain tracked token directory has reached `MAX_TRACKED_TOKENS`.
     TrackedTokenLimit = 36,
+    /// Split weights, recipient uniqueness or fee ceiling are invalid.
+    InvalidSplitRule = 37,
+    /// No split rule is configured for the source account.
+    SplitRuleMissing = 38,
+    /// Recovery exceeds the configured per-operation sweep ceiling.
+    SweepLimitExceeded = 39,
 }

@@ -217,3 +217,20 @@ pub struct AttributedWithRef {
     pub amount: i128,
     pub balance: i128,
 }
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitRuleUpdated {
+    #[topic]
+    pub account_id: u64,
+    pub enabled: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SweepLimitUpdated {
+    #[topic]
+    pub token: Address,
+    pub max_per_op: i128,
+    pub admin: Address,
+}

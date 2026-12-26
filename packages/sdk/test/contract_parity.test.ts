@@ -9,6 +9,7 @@ import {
   MAX_LABEL_LEN,
   MAX_PAGE_LIMIT,
   MAX_PAYOUT_DESTINATIONS,
+  MAX_SPLIT_FEE_BPS,
   MAX_TRACKED_TOKENS,
   TREASURY_EVENTS,
   TreasuryErrorCode,
@@ -110,5 +111,9 @@ describe("Rust <-> TypeScript treasury ABI parity", () => {
     assert.equal(MAX_BATCH_SIZE, readConst("MAX_BATCH_SIZE"));
     assert.equal(MAX_PAYOUT_DESTINATIONS, readConst("MAX_PAYOUT_DESTINATIONS"));
     assert.equal(MAX_TRACKED_TOKENS, readConst("MAX_TRACKED_TOKENS"));
+    const rustSplit = readFileSync(new URL("split.rs", CONTRACT_SRC), "utf8");
+    const fee = /pub const MAX_SPLIT_FEE_BPS: u32 = ([0-9_]+);/.exec(rustSplit);
+    assert.ok(fee !== null);
+    assert.equal(MAX_SPLIT_FEE_BPS, Number(fee[1]!.replace(/_/g, "")));
   });
 });

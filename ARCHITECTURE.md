@@ -68,6 +68,8 @@ enforced automatically in `packages/sdk/test/contract_parity.test.ts` and
 | `TokenConfig(token)` | persistent | `{ allowed, min_deposit, max_deposit }` admission policy |
 | `TrackedTokens` | persistent | `Vec<Address>` of configured or credited SEP-41 tokens (`<= MAX_TRACKED_TOKENS = 64`) |
 | `AttributionReceipt(ref)` | persistent | `{ account_id, token, amount, attributed_at_ledger }` keyed by `BytesN<32>` external transfer digest |
+| `SplitRule(id)` | persistent | owner-defined recipient weights and optional fee for internal settlement |
+| `SweepLimit(token)` | persistent | additional admin-configured per-operation recovery ceiling (`0` means uncapped) |
 
 Persistent entries extend TTL on every read and write (150-day threshold,
 180-day target); instance storage extends on every state-changing call (30-day
@@ -84,17 +86,17 @@ Every registered sub-account starts `Active` with `active_token_count = 0` and
   operational hot key via `set_operator(id, Some(operator))` and cap its
   per-operation spend in any token via `set_operator_spend_limit(id, token,
   max_per_op)` (`0` disables the ceiling). The cap applies to `withdraw_as`,
-  the cumulative total of `withdraw_batch`, and `transfer_internal` whenever
+  the cumulative total of `withdraw_batch`, `transfer_internal`, and gross `execute_split` whenever
   invoked by the operator; cold `owner` calls are uncapped.
 * **Memo-pinned outbound payout allowlist**: enabling
   `set_payout_allowlist_enabled(id, true)` restricts `withdraw`, `withdraw_as`,
-  `withdraw_batch`, and `transfer_internal` to exact `(address, muxed_id)`
+  `withdraw_batch`, `transfer_internal`, and `execute_split` to exact `(address, muxed_id)`
   pairs registered via `add_payout_destination`. Pinning `muxed_id` prevents a
   compromised hot operator from substituting an attacker's customer memo on a
   shared custodial `M...` exchange or external `W...` treasury address.
 * **Ownership handover & closure hygiene**: `transfer_account` and
   `close_account` automatically revoke any delegated `operator`, disable
-  `payout_allowlist_enabled`, and wipe `PayoutDestinations(id)` so a previous
+  `payout_allowlist_enabled`, and clear payout destinations and split rules so a previous
   owner's hot key or beneficiary list can never carry over.
 * **Lifecycle states (`AccountStatus`)**:
   * `Active (0)`: accepts deposits, attributions, internal transfers,
@@ -106,6 +108,25 @@ Every registered sub-account starts `Active` with `active_token_count = 0` and
     transfers reconcile onto the frozen sub-account's ledger.
   * `Closed (2)`: terminal owner retirement (`close_account`), permitted only
     when `active_token_count == 0` across every token.
+
+### Programmable splits and recovery limits
+
+An active account owner may configure a split using `set_split_rule`. Each
+recipient is a distinct active sub-account within this treasury. The ordinary
+shares and optional fee must total 10,000 basis points, with at most 32 total
+legs and a fee ceiling of 1,000 basis points (10%). `quote_split` previews the
+allocations for a positive gross amount. The fee and all ordinary shares except
+the final one round down in smallest token units; the final ordinary recipient
+receives the remainder. Zero allocations are returned but cause no ledger writes.
+`execute_split` authenticates the owner or delegated operator, enforces pause,
+recipient lifecycle, the gross operator cap and the memo-pinned allowlist before
+moving any balances. Each funded leg emits `internal_transferred`; total token
+holdings and liabilities remain unchanged. The rule is explicitly executed by
+the caller and is cleared when source ownership changes or the account closes.
+
+The admin can configure an additional per-token `set_sweep_limit` (zero disables
+the cap), including during incident pause. A sweep still requires an unpaused
+treasury and cannot exceed unattributed funds.
 
 ### System invariants
 
@@ -142,7 +163,8 @@ Every registered sub-account starts `Active` with `active_token_count = 0` and
 | Registry & lifecycle | `open_account`, `open_account_labeled`, `transfer_account`, `set_account_label`, `set_operator`, `freeze_account`, `unfreeze_account`, `close_account`, `account`, `account_count`, `owner_accounts`, `accounts_page` |
 | Outbound custody controls | `set_payout_allowlist_enabled`, `add_payout_destination`, `remove_payout_destination`, `clear_payout_destinations`, `is_payout_allowlist_enabled`, `payout_destinations`, `is_payout_destination_allowed`, `set_operator_spend_limit`, `operator_spend_limit` |
 | Deposits & settlements | `deposit`, `deposit_batch`, `withdraw`, `withdraw_as`, `withdraw_batch`, `transfer_internal` |
-| Direct-transfer reconciliation | `attribute`, `attribute_batch`, `attribute_with_ref`, `attribute_batch_with_ref`, `is_ref_attributed`, `attribution_receipt`, `sweep_unattributed` |
+| Programmable split | `set_split_rule`, `split_rule`, `quote_split`, `execute_split` |
+| Direct-transfer reconciliation | `attribute`, `attribute_batch`, `attribute_with_ref`, `attribute_batch_with_ref`, `is_ref_attributed`, `attribution_receipt`, `sweep_unattributed`, `set_sweep_limit`, `sweep_limit` |
 | Solvency & token policy | `balance_of`, `balances_of`, `liability`, `unattributed`, `tracked_tokens`, `token_snapshot`, `token_snapshots`, `is_allowlist_enabled`, `set_allowlist_enabled`, `token_config`, `configure_token`, `remove_token_config` |
 | Control plane | `admin`, `pending_admin`, `is_paused`, `pause`, `unpause`, `propose_admin`, `accept_admin` |
 
@@ -164,7 +186,7 @@ Every registered sub-account starts `Active` with `active_token_count = 0` and
    diverting unmuxed, `id = 0`, closed, or unknown-account transfers for
    `sweep_unattributed` recovery.
 
-### Error codes (`1..=36`)
+### Error codes (`1..=39`)
 
 `contracts/treasury/src/errors.rs` defines the immutable numeric ABI mirrored
 in `packages/sdk/src/abi.ts`:
@@ -179,9 +201,10 @@ in `packages/sdk/src/abi.ts`:
 `28 PayoutDestinationNotAllowed`, `29 DuplicatePayoutDestination`,
 `30 PayoutDestinationNotFound`, `31 PayoutDestinationLimit`,
 `32 OperatorSpendLimitExceeded`, `33 InvalidSpendLimit`,
-`34 DuplicateAttributionRef`, `35 ZeroAttributionRef`, `36 TrackedTokenLimit`.
+`34 DuplicateAttributionRef`, `35 ZeroAttributionRef`, `36 TrackedTokenLimit`,
+`37 InvalidSplitRule`, `38 SplitRuleMissing`, `39 SweepLimitExceeded`.
 
-### Contract events (22 schemas)
+### Contract events (24 schemas)
 
 All events use `#[contractevent]` sparse `ScMap` encoding with `<= 4` topics
 (`topic[0]` snake_case symbol + up to 3 indexed topics) and are decoded by
@@ -192,7 +215,8 @@ All events use `#[contractevent]` sparse `ScMap` encoding with `<= 4` topics
 `payout_destinations_cleared`, `operator_spend_limit_updated`, `deposited`,
 `withdrawn`, `internal_transferred`, `attributed`, `attributed_with_ref`,
 `unattributed_swept`, `allowlist_mode_changed`, `token_configured`,
-`token_config_removed`, `pause_changed`, `admin_proposed`, `admin_changed`.
+`token_config_removed`, `pause_changed`, `admin_proposed`, `admin_changed`,
+`split_rule_updated`, `sweep_limit_updated`.
 
 ## 4. Workspace & verification
 

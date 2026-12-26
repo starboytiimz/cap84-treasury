@@ -16,6 +16,7 @@
 
 mod errors;
 mod events;
+mod split;
 mod storage;
 mod types;
 
@@ -28,7 +29,8 @@ mod test;
 pub use errors::Error;
 pub use types::{
     Account, AccountEntry, AccountStatus, AttributionItem, AttributionReceipt, DataKey,
-    MuxedDeposit, Payout, PayoutTarget, RefAttributionItem, TokenConfig, TokenSnapshot,
+    MuxedDeposit, Payout, PayoutTarget, RefAttributionItem, SplitAllocation, SplitRule, SplitShare,
+    TokenConfig, TokenSnapshot,
 };
 
 use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Vec};
@@ -38,7 +40,8 @@ use events::{
     AdminProposed, AllowlistModeChanged, Attributed, AttributedWithRef, Deposited,
     InternalTransferred, OperatorSpendLimitUpdated, OperatorUpdated, PauseChanged,
     PayoutAllowlistModeChanged, PayoutDestinationAdded, PayoutDestinationRemoved,
-    PayoutDestinationsCleared, TokenConfigRemoved, TokenConfigured, UnattributedSwept, Withdrawn,
+    PayoutDestinationsCleared, SplitRuleUpdated, SweepLimitUpdated, TokenConfigRemoved,
+    TokenConfigured, UnattributedSwept, Withdrawn,
 };
 
 #[contract]
@@ -84,6 +87,7 @@ impl Treasury {
         let cleared_allowlist_mode = account.payout_allowlist_enabled;
         account.payout_allowlist_enabled = false;
         let removed_destinations = storage::clear_payout_destinations(&env, id);
+        Self::clear_split_rule(&env, id);
         storage::save_account(&env, id, &account);
         if cleared_operator {
             OperatorUpdated {
@@ -211,6 +215,7 @@ impl Treasury {
         let cleared_allowlist_mode = account.payout_allowlist_enabled;
         account.payout_allowlist_enabled = false;
         let removed_destinations = storage::clear_payout_destinations(&env, id);
+        Self::clear_split_rule(&env, id);
         account.status = AccountStatus::Closed;
         storage::save_account(&env, id, &account);
         if cleared_operator {
@@ -679,6 +684,86 @@ impl Treasury {
         Ok((from_balance, to_balance))
     }
 
+    /// Sets or clears the source account's programmable split. Owner authorization is required.
+    pub fn set_split_rule(env: Env, id: u64, rule: Option<SplitRule>) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        if let Some(rule) = &rule {
+            split::validate_rule(&env, id, rule)?;
+        }
+        let enabled = rule.is_some();
+        storage::extend_instance(&env);
+        split::save_rule(&env, id, rule);
+        SplitRuleUpdated {
+            account_id: id,
+            enabled,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn split_rule(env: Env, id: u64) -> Result<Option<SplitRule>, Error> {
+        storage::load_account(&env, id)?;
+        Ok(split::load_rule(&env, id))
+    }
+
+    /// Previews the allocation in smallest token units, including zero-value legs.
+    pub fn quote_split(env: Env, id: u64, amount: i128) -> Result<Vec<SplitAllocation>, Error> {
+        storage::require_account_active(&storage::load_account(&env, id)?)?;
+        let rule = split::load_rule(&env, id).ok_or(Error::SplitRuleMissing)?;
+        split::validate_rule(&env, id, &rule)?;
+        split::allocate(&env, &rule, amount)
+    }
+
+    /// Atomically moves a gross amount to the configured internal recipients.
+    pub fn execute_split(
+        env: Env,
+        caller: Address,
+        id: u64,
+        token: Address,
+        amount: i128,
+    ) -> Result<Vec<SplitAllocation>, Error> {
+        storage::require_not_paused(&env)?;
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        storage::require_spender_authorized(&account, &caller)?;
+        let allocations = Self::quote_split(env.clone(), id, amount)?;
+        storage::check_operator_spend_limit(&env, id, &account, &caller, &token, amount)?;
+        if storage::balance(&env, id, &token) < amount {
+            return Err(Error::InsufficientBalance);
+        }
+        for allocation in allocations.iter() {
+            let target = PayoutTarget {
+                address: env.current_contract_address(),
+                muxed_id: Some(allocation.account_id),
+            };
+            if !storage::is_payout_target_allowed(&env, id, &account, &target) {
+                return Err(Error::PayoutDestinationNotAllowed);
+            }
+        }
+        storage::extend_instance(&env);
+        for allocation in allocations.iter() {
+            if allocation.amount == 0 {
+                continue;
+            }
+            let (from_balance, to_balance) =
+                storage::transfer_book(&env, id, allocation.account_id, &token, allocation.amount)?;
+            InternalTransferred {
+                from_account_id: id,
+                to_account_id: allocation.account_id,
+                token: token.clone(),
+                caller: caller.clone(),
+                amount: allocation.amount,
+                from_balance,
+                to_balance,
+            }
+            .publish(&env);
+        }
+        Ok(allocations)
+    }
+
     /// Credits `amount` of funds that reached the treasury through a plain
     /// SEP-41 transfer to a `W...` (which cannot run treasury code) to the
     /// sub-account the token event named. Permitted on both `Active` and
@@ -925,6 +1010,10 @@ impl Treasury {
         if to.address() == treasury {
             return Err(Error::SelfTransfer);
         }
+        let limit = split::sweep_limit(&env, &token);
+        if limit > 0 && amount > limit {
+            return Err(Error::SweepLimitExceeded);
+        }
         let available = Self::unattributed(env.clone(), token.clone());
         if amount > available {
             return Err(Error::InsufficientUnattributed);
@@ -948,6 +1037,25 @@ impl Treasury {
         }
         .publish(&env);
         Ok(actual_remaining)
+    }
+
+    /// Admin-managed per-token recovery ceiling; zero disables the additional cap.
+    pub fn set_sweep_limit(env: Env, token: Address, max_per_op: i128) -> Result<(), Error> {
+        let admin = storage::admin(&env);
+        admin.require_auth();
+        split::set_sweep_limit(&env, &token, max_per_op)?;
+        storage::extend_instance(&env);
+        SweepLimitUpdated {
+            token,
+            max_per_op,
+            admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn sweep_limit(env: Env, token: Address) -> i128 {
+        split::sweep_limit(&env, &token)
     }
 
     // ---------------------------------------------------------- token policy
@@ -1074,6 +1182,17 @@ impl Treasury {
 }
 
 impl Treasury {
+    fn clear_split_rule(env: &Env, id: u64) {
+        if split::load_rule(env, id).is_some() {
+            split::save_rule(env, id, None);
+            SplitRuleUpdated {
+                account_id: id,
+                enabled: false,
+            }
+            .publish(env);
+        }
+    }
+
     fn validate_batch_len(len: u32) -> Result<(), Error> {
         if len == 0 {
             Err(Error::EmptyBatch)

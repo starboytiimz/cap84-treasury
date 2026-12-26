@@ -174,6 +174,16 @@ export type DecodedTreasuryEvent =
       readonly amount: bigint;
       readonly balance: bigint;
     })
+  | (TreasuryEventBase<"split_rule_updated"> & {
+      readonly accountId: bigint;
+      readonly muxedAddress?: string;
+      readonly enabled: boolean;
+    })
+  | (TreasuryEventBase<"sweep_limit_updated"> & {
+      readonly token: string;
+      readonly maxPerOp: bigint;
+      readonly admin: string;
+    })
   | (TreasuryEventBase<"withdrawn"> & {
       readonly accountId: bigint;
       readonly muxedAddress?: string;
@@ -436,6 +446,22 @@ export function decodeTreasuryEvent(
         balance,
       };
     }
+    case "split_rule_updated": {
+      const accountId = expectScU64(raw.topics[1], "account_id");
+      return {
+        ...withBase(eventName, contractId),
+        accountId,
+        ...withMuxed(deriveOptionalSubAccountW(contractId, accountId)),
+        enabled: expectScBool(fields.get("enabled"), "enabled"),
+      };
+    }
+    case "sweep_limit_updated":
+      return {
+        ...withBase(eventName, contractId),
+        token: expectScAddress(raw.topics[1], "token").address,
+        maxPerOp: expectScI128(fields.get("max_per_op"), "max_per_op"),
+        admin: expectScAddress(fields.get("admin"), "admin").address,
+      };
     case "withdrawn": {
       const accountId = expectScU64(raw.topics[1], "account_id");
       const token = expectScAddress(raw.topics[2], "token").address;

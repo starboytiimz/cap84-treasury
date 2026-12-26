@@ -58,7 +58,7 @@ function toRpcEnvelope(raw: RawContractEvent): RpcEventEnvelope {
   };
 }
 
-describe("decodeTreasuryEvent across all 22 contract event schemas", () => {
+describe("decodeTreasuryEvent across all 24 contract event schemas", () => {
   it("decodes every #[contractevent] variant from both ContractEvent XDR and RPC envelopes", () => {
     const extRef = bytes32(111);
     const fixtures: ReadonlyArray<RawContractEvent> = [
@@ -207,6 +207,18 @@ describe("decodeTreasuryEvent across all 22 contract event schemas", () => {
       {
         contractId: TREASURY,
         eventType: "contract",
+        topics: [scSymbol("split_rule_updated"), scU64(1n)],
+        data: scSymbolMap({ enabled: scBool(true) }),
+      },
+      {
+        contractId: TREASURY,
+        eventType: "contract",
+        topics: [scSymbol("sweep_limit_updated"), scAddress(TOKEN_USDC)],
+        data: scSymbolMap({ max_per_op: scI128(500n), admin: scAddress(ADMIN) }),
+      },
+      {
+        contractId: TREASURY,
+        eventType: "contract",
         topics: [scSymbol("allowlist_mode_changed")],
         data: scSymbolMap({ enabled: scBool(true), admin: scAddress(ADMIN) }),
       },
@@ -267,6 +279,15 @@ describe("decodeTreasuryEvent across all 22 contract event schemas", () => {
       }
       if (fromB64.eventName === "account_status_changed") {
         assert.equal(fromB64.status, "Frozen");
+      }
+      if (fromB64.eventName === "split_rule_updated") {
+        assert.equal(fromB64.accountId, 1n);
+        assert.equal(fromB64.enabled, true);
+      }
+      if (fromB64.eventName === "sweep_limit_updated") {
+        assert.equal(fromB64.token, TOKEN_USDC);
+        assert.equal(fromB64.maxPerOp, 500n);
+        assert.equal(fromB64.admin, ADMIN);
       }
     }
     assert.deepEqual(seenNames, new Set(Object.keys(TREASURY_EVENTS)));

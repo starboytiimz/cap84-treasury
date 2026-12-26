@@ -23,6 +23,32 @@ pub enum DataKey {
     OperatorSpendLimit(u64, Address),
     AttributionReceipt(BytesN<32>),
     TrackedTokens,
+    SplitRule(u64),
+    SweepLimit(Address),
+}
+
+/// A destination and its share of the gross settlement, in basis points.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitShare {
+    pub account_id: u64,
+    pub basis_points: u32,
+}
+
+/// Owner-configured internal settlement rule. Shares and optional fee sum to 10,000.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitRule {
+    pub shares: soroban_sdk::Vec<SplitShare>,
+    pub fee_account_id: Option<u64>,
+    pub fee_basis_points: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitAllocation {
+    pub account_id: u64,
+    pub amount: i128,
 }
 
 /// Lifecycle state of a registered sub-account.

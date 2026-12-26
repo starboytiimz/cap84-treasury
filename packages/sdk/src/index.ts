@@ -9,6 +9,7 @@ export {
   MAX_PAGE_LIMIT,
   MAX_PAYOUT_DESTINATIONS,
   MAX_TRACKED_TOKENS,
+  MAX_SPLIT_FEE_BPS,
   parseContractErrorCode,
   TREASURY_EVENTS,
   TreasuryErrorCode,
