@@ -56,6 +56,8 @@ export const TreasuryErrorCode = {
   InvalidSplitRule: 37,
   SplitRuleMissing: 38,
   SweepLimitExceeded: 39,
+  InvalidOutflowBudget: 40,
+  OutflowBudgetExceeded: 41,
 } as const;
 
 export type TreasuryErrorName = keyof typeof TreasuryErrorCode;
@@ -113,6 +115,10 @@ const ERROR_DESCRIPTIONS: Record<TreasuryErrorName, string> = {
   InvalidSplitRule: "Split weights, recipient uniqueness, or fee ceiling are invalid.",
   SplitRuleMissing: "No split rule is configured for the source account.",
   SweepLimitExceeded: "Recovery exceeds the configured per-operation sweep ceiling.",
+  InvalidOutflowBudget:
+    "Outflow budget needs a window of 1..=MAX_OUTFLOW_WINDOW_LEDGERS ledgers and a non-negative cap.",
+  OutflowBudgetExceeded:
+    "Payout would push the sub-account past its rolling-window outflow budget for this token.",
 };
 
 const ERROR_BY_CODE: ReadonlyMap<number, TreasuryErrorInfo> = new Map(
@@ -350,6 +356,12 @@ export const TREASURY_EVENTS = {
     rustStruct: "OperatorSpendLimitUpdated",
     indexedTopics: ["account_id", "token"],
     dataFields: ["max_per_op"],
+  },
+  outflow_budget_updated: {
+    topic0: "outflow_budget_updated",
+    rustStruct: "OutflowBudgetUpdated",
+    indexedTopics: ["account_id", "token"],
+    dataFields: ["window_ledgers", "max_amount"],
   },
   attributed_with_ref: {
     topic0: "attributed_with_ref",

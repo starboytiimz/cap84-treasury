@@ -7,6 +7,7 @@ mod deposit;
 mod invariants;
 mod lifecycle;
 mod nonconforming_token;
+mod outflow_budget;
 mod payout_controls;
 mod policy;
 mod registry;

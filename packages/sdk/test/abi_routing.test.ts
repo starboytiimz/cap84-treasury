@@ -29,9 +29,9 @@ const bytes32 = (seed: number): Uint8Array =>
   Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + seed) & 0xff);
 
 describe("TreasuryErrorCode catalog & Soroban diagnostic parser", () => {
-  it("maps contiguous codes 1..=39 with unique names and descriptions", () => {
+  it("maps contiguous codes 1..=41 with unique names and descriptions", () => {
     const entries = Object.entries(TreasuryErrorCode);
-    assert.equal(entries.length, 39);
+    assert.equal(entries.length, 41);
     const seenCodes = new Set<number>();
     for (const [name, code] of entries) {
       assert.equal(seenCodes.has(code), false, `duplicate code ${code}`);
@@ -59,6 +59,8 @@ describe("TreasuryErrorCode catalog & Soroban diagnostic parser", () => {
       ["Error(Contract, #36)", "TrackedTokenLimit", 36],
       ["Error(Contract, #37)", "InvalidSplitRule", 37],
       ["Error(Contract, #39)", "SweepLimitExceeded", 39],
+      ["Error(Contract, #40)", "InvalidOutflowBudget", 40],
+      ["Error(Contract, #41)", "OutflowBudgetExceeded", 41],
     ] as const) {
       const parsed = parseContractErrorCode(sample);
       assert.ok(parsed !== undefined, sample);
@@ -70,7 +72,7 @@ describe("TreasuryErrorCode catalog & Soroban diagnostic parser", () => {
       "HostError: Error(WasmVm, #1)",
       "HostError: Error(Auth, #1)",
       "Error(Contract, #0)",
-      "Error(Contract, #40)",
+      "Error(Contract, #42)",
       "network timeout",
     ]) {
       assert.equal(parseContractErrorCode(unparseable), undefined, unparseable);

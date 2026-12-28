@@ -29,8 +29,8 @@ mod test;
 pub use errors::Error;
 pub use types::{
     Account, AccountEntry, AccountStatus, AttributionItem, AttributionReceipt, DataKey,
-    MuxedDeposit, Payout, PayoutTarget, RefAttributionItem, SplitAllocation, SplitRule, SplitShare,
-    TokenConfig, TokenSnapshot,
+    MuxedDeposit, OutflowBudget, OutflowUsage, Payout, PayoutTarget, RefAttributionItem,
+    SplitAllocation, SplitRule, SplitShare, TokenConfig, TokenSnapshot,
 };
 
 use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Vec};
@@ -38,8 +38,8 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddr
 use events::{
     AccountLabelUpdated, AccountOpened, AccountStatusChanged, AccountTransferred, AdminChanged,
     AdminProposed, AllowlistModeChanged, Attributed, AttributedWithRef, Deposited,
-    InternalTransferred, OperatorSpendLimitUpdated, OperatorUpdated, PauseChanged,
-    PayoutAllowlistModeChanged, PayoutDestinationAdded, PayoutDestinationRemoved,
+    InternalTransferred, OperatorSpendLimitUpdated, OperatorUpdated, OutflowBudgetUpdated,
+    PauseChanged, PayoutAllowlistModeChanged, PayoutDestinationAdded, PayoutDestinationRemoved,
     PayoutDestinationsCleared, SplitRuleUpdated, SweepLimitUpdated, TokenConfigRemoved,
     TokenConfigured, UnattributedSwept, Withdrawn,
 };
@@ -404,6 +404,49 @@ impl Treasury {
         Ok(storage::operator_spend_limit(&env, id, &token))
     }
 
+    /// Caps how much of `token` sub-account `id` can send out of the treasury
+    /// per rolling window of `window_ledgers`, regardless of who authorises the
+    /// payout (owner or operator). Internal `W...` settlements are unaffected.
+    /// `max_amount == 0` removes the budget. Owner authorization is required.
+    pub fn set_outflow_budget(
+        env: Env,
+        id: u64,
+        token: Address,
+        window_ledgers: u32,
+        max_amount: i128,
+    ) -> Result<(), Error> {
+        storage::require_not_paused(&env)?;
+        storage::extend_instance(&env);
+        let account = storage::load_account(&env, id)?;
+        storage::require_account_active(&account)?;
+        account.owner.require_auth();
+        storage::set_outflow_budget(&env, id, &token, window_ledgers, max_amount)?;
+        let window_ledgers = if max_amount == 0 { 0 } else { window_ledgers };
+        OutflowBudgetUpdated {
+            account_id: id,
+            token,
+            window_ledgers,
+            max_amount,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn outflow_budget(
+        env: Env,
+        id: u64,
+        token: Address,
+    ) -> Result<Option<OutflowBudget>, Error> {
+        storage::load_account(&env, id)?;
+        Ok(storage::outflow_budget(&env, id, &token))
+    }
+
+    /// Allowance left in the live window; `None` when no budget is configured.
+    pub fn outflow_remaining(env: Env, id: u64, token: Address) -> Result<Option<i128>, Error> {
+        storage::load_account(&env, id)?;
+        Ok(storage::outflow_remaining(&env, id, &token))
+    }
+
     // ------------------------------------------------------------------ ledger
 
     /// Moves `amount` of `token` from `from` into the treasury and credits the
@@ -609,6 +652,7 @@ impl Treasury {
             storage::check_payout_allowed(&env, id, &account, &leg.to)?;
         }
         storage::extend_instance(&env);
+        storage::consume_outflow(&env, id, &token, total)?;
 
         // Effects before external interactions: debit the entire batch first.
         let final_balance = storage::debit(&env, id, &token, total)?;
@@ -1243,6 +1287,7 @@ impl Treasury {
         amount: i128,
     ) -> Result<i128, Error> {
         storage::extend_instance(env);
+        storage::consume_outflow(env, id, &token, amount)?;
         // Effects before the external call.
         let balance = storage::debit(env, id, &token, amount)?;
         token::TokenClient::new(env, &token).transfer(

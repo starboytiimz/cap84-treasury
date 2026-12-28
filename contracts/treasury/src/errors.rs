@@ -85,4 +85,8 @@ pub enum Error {
     SplitRuleMissing = 38,
     /// Recovery exceeds the configured per-operation sweep ceiling.
     SweepLimitExceeded = 39,
+    /// Outflow budget needs a window of 1..=`MAX_OUTFLOW_WINDOW_LEDGERS` ledgers and a non-negative cap.
+    InvalidOutflowBudget = 40,
+    /// The payout would push the sub-account past its rolling-window outflow budget for this token.
+    OutflowBudgetExceeded = 41,
 }

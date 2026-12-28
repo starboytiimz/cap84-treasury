@@ -166,6 +166,15 @@ export type DecodedTreasuryEvent =
       readonly token: string;
       readonly maxPerOp: bigint;
     })
+  | (TreasuryEventBase<"outflow_budget_updated"> & {
+      readonly accountId: bigint;
+      readonly muxedAddress?: string;
+      readonly token: string;
+      /** Zero when the budget was cleared. */
+      readonly windowLedgers: number;
+      /** Zero when the budget was cleared. */
+      readonly maxAmount: bigint;
+    })
   | (TreasuryEventBase<"deposited"> & {
       readonly accountId: bigint;
       readonly muxedAddress?: string;
@@ -428,6 +437,20 @@ export function decodeTreasuryEvent(
         ...withMuxed(deriveOptionalSubAccountW(contractId, accountId)),
         token,
         maxPerOp,
+      };
+    }
+    case "outflow_budget_updated": {
+      const accountId = expectScU64(raw.topics[1], "account_id");
+      const token = expectScAddress(raw.topics[2], "token").address;
+      const windowLedgers = expectScU32(fields.get("window_ledgers"), "window_ledgers");
+      const maxAmount = expectScI128(fields.get("max_amount"), "max_amount");
+      return {
+        ...withBase(eventName, contractId),
+        accountId,
+        ...withMuxed(deriveOptionalSubAccountW(contractId, accountId)),
+        token,
+        windowLedgers,
+        maxAmount,
       };
     }
     case "deposited": {

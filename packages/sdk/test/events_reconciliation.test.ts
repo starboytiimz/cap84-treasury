@@ -219,6 +219,12 @@ describe("decodeTreasuryEvent across all 24 contract event schemas", () => {
       {
         contractId: TREASURY,
         eventType: "contract",
+        topics: [scSymbol("outflow_budget_updated"), scU64(1n), scAddress(TOKEN_USDC)],
+        data: scSymbolMap({ window_ledgers: scU32(17_280), max_amount: scI128(750n) }),
+      },
+      {
+        contractId: TREASURY,
+        eventType: "contract",
         topics: [scSymbol("allowlist_mode_changed")],
         data: scSymbolMap({ enabled: scBool(true), admin: scAddress(ADMIN) }),
       },
@@ -283,6 +289,13 @@ describe("decodeTreasuryEvent across all 24 contract event schemas", () => {
       if (fromB64.eventName === "split_rule_updated") {
         assert.equal(fromB64.accountId, 1n);
         assert.equal(fromB64.enabled, true);
+      }
+      if (fromB64.eventName === "outflow_budget_updated") {
+        assert.equal(fromB64.accountId, 1n);
+        assert.equal(fromB64.token, TOKEN_USDC);
+        assert.equal(fromB64.windowLedgers, 17_280);
+        assert.equal(fromB64.maxAmount, 750n);
+        assert.ok(fromB64.muxedAddress?.startsWith("W"));
       }
       if (fromB64.eventName === "sweep_limit_updated") {
         assert.equal(fromB64.token, TOKEN_USDC);

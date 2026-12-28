@@ -2,7 +2,8 @@ use soroban_sdk::{Address, BytesN, Env, MuxedAddress, String, Vec};
 
 use crate::errors::Error;
 use crate::types::{
-    Account, AccountEntry, AccountStatus, AttributionReceipt, DataKey, PayoutTarget, TokenConfig,
+    Account, AccountEntry, AccountStatus, AttributionReceipt, DataKey, OutflowBudget, OutflowUsage,
+    PayoutTarget, TokenConfig,
 };
 
 const DAY_IN_LEDGERS: u32 = 17_280;
@@ -525,6 +526,91 @@ pub fn check_operator_spend_limit(
     } else {
         Ok(())
     }
+}
+
+// --- rolling outflow budgets -----------------------------------------------
+
+/// Longest budget window an owner may configure (30 days of ledgers).
+pub const MAX_OUTFLOW_WINDOW_LEDGERS: u32 = 30 * DAY_IN_LEDGERS;
+
+pub fn outflow_budget(env: &Env, id: u64, token: &Address) -> Option<OutflowBudget> {
+    let key = DataKey::OutflowBudget(id, token.clone());
+    let budget = env.storage().persistent().get::<_, OutflowBudget>(&key);
+    if budget.is_some() {
+        extend_persistent(env, &key);
+    }
+    budget
+}
+
+/// Installs, replaces or (when `max_amount == 0`) clears the budget. Any
+/// previously accumulated usage is discarded so a new policy starts clean.
+pub fn set_outflow_budget(
+    env: &Env,
+    id: u64,
+    token: &Address,
+    window_ledgers: u32,
+    max_amount: i128,
+) -> Result<(), Error> {
+    let budget_key = DataKey::OutflowBudget(id, token.clone());
+    let usage_key = DataKey::OutflowUsage(id, token.clone());
+    if max_amount < 0 {
+        return Err(Error::InvalidOutflowBudget);
+    }
+    env.storage().persistent().remove(&usage_key);
+    if max_amount == 0 {
+        env.storage().persistent().remove(&budget_key);
+        return Ok(());
+    }
+    if window_ledgers == 0 || window_ledgers > MAX_OUTFLOW_WINDOW_LEDGERS {
+        return Err(Error::InvalidOutflowBudget);
+    }
+    env.storage().persistent().set(
+        &budget_key,
+        &OutflowBudget {
+            window_ledgers,
+            max_amount,
+        },
+    );
+    extend_persistent(env, &budget_key);
+    Ok(())
+}
+
+/// Amount already paid out in the live window; zero once the window lapsed.
+fn live_outflow(env: &Env, id: u64, token: &Address, budget: &OutflowBudget) -> OutflowUsage {
+    let now = env.ledger().sequence();
+    let key = DataKey::OutflowUsage(id, token.clone());
+    match env.storage().persistent().get::<_, OutflowUsage>(&key) {
+        Some(usage) if now.saturating_sub(usage.window_start) < budget.window_ledgers => usage,
+        _ => OutflowUsage {
+            window_start: now,
+            spent: 0,
+        },
+    }
+}
+
+/// Remaining allowance in the live window, or `None` when no budget is set.
+pub fn outflow_remaining(env: &Env, id: u64, token: &Address) -> Option<i128> {
+    let budget = outflow_budget(env, id, token)?;
+    let usage = live_outflow(env, id, token, &budget);
+    Some(budget.max_amount - usage.spent)
+}
+
+/// Records `amount` against the budget, rejecting payouts beyond the cap.
+/// A no-op for token/account pairs without a budget.
+pub fn consume_outflow(env: &Env, id: u64, token: &Address, amount: i128) -> Result<(), Error> {
+    let Some(budget) = outflow_budget(env, id, token) else {
+        return Ok(());
+    };
+    let mut usage = live_outflow(env, id, token, &budget);
+    usage.spent = usage
+        .spent
+        .checked_add(amount)
+        .filter(|spent| *spent <= budget.max_amount)
+        .ok_or(Error::OutflowBudgetExceeded)?;
+    let key = DataKey::OutflowUsage(id, token.clone());
+    env.storage().persistent().set(&key, &usage);
+    extend_persistent(env, &key);
+    Ok(())
 }
 
 // --- idempotent attribution receipts ---------------------------------------

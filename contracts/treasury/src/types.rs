@@ -25,6 +25,8 @@ pub enum DataKey {
     TrackedTokens,
     SplitRule(u64),
     SweepLimit(Address),
+    OutflowBudget(u64, Address),
+    OutflowUsage(u64, Address),
 }
 
 /// A destination and its share of the gross settlement, in basis points.
@@ -176,4 +178,22 @@ pub struct TokenSnapshot {
     pub allowed: bool,
     pub min_deposit: i128,
     pub max_deposit: i128,
+}
+
+/// Owner-configured ceiling on external payouts of one token from one
+/// sub-account within a fixed window measured in ledgers.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutflowBudget {
+    pub window_ledgers: u32,
+    pub max_amount: i128,
+}
+
+/// Running outflow inside the current budget window. The window opens at the
+/// first payout after the previous one lapsed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutflowUsage {
+    pub window_start: u32,
+    pub spent: i128,
 }

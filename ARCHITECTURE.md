@@ -98,6 +98,14 @@ Every registered sub-account starts `Active` with `active_token_count = 0` and
   max_per_op)` (`0` disables the ceiling). The cap applies to `withdraw_as`,
   the cumulative total of `withdraw_batch`, `transfer_internal`, and gross `execute_split` whenever
   invoked by the operator; cold `owner` calls are uncapped.
+* **Rolling outflow budgets**: `set_outflow_budget(id, token, window_ledgers,
+  max_amount)` caps how much of a token can leave the treasury from one
+  sub-account per fixed window (up to 30 days of ledgers; `max_amount = 0`
+  clears it). Unlike the operator cap it binds the owner too, and covers
+  `withdraw`, `withdraw_as` and the total of `withdraw_batch`; internal `W...`
+  settlements and splits never leave the contract and are exempt. The window
+  opens at the first payout after the previous one lapsed. Inspect with
+  `outflow_budget` and `outflow_remaining`.
 * **Memo-pinned outbound payout allowlist**: enabling
   `set_payout_allowlist_enabled(id, true)` restricts `withdraw`, `withdraw_as`,
   `withdraw_batch`, `transfer_internal`, and `execute_split` to exact `(address, muxed_id)`
@@ -171,7 +179,7 @@ treasury and cannot exceed unattributed funds.
 | Category | Entry points |
 | --- | --- |
 | Registry & lifecycle | `open_account`, `open_account_labeled`, `transfer_account`, `set_account_label`, `set_operator`, `freeze_account`, `unfreeze_account`, `close_account`, `account`, `account_count`, `owner_accounts`, `accounts_page` |
-| Outbound custody controls | `set_payout_allowlist_enabled`, `add_payout_destination`, `remove_payout_destination`, `clear_payout_destinations`, `is_payout_allowlist_enabled`, `payout_destinations`, `is_payout_destination_allowed`, `set_operator_spend_limit`, `operator_spend_limit` |
+| Outbound custody controls | `set_payout_allowlist_enabled`, `add_payout_destination`, `remove_payout_destination`, `clear_payout_destinations`, `is_payout_allowlist_enabled`, `payout_destinations`, `is_payout_destination_allowed`, `set_operator_spend_limit`, `operator_spend_limit`, `set_outflow_budget`, `outflow_budget`, `outflow_remaining` |
 | Deposits & settlements | `deposit`, `deposit_batch`, `withdraw`, `withdraw_as`, `withdraw_batch`, `transfer_internal` |
 | Programmable split | `set_split_rule`, `split_rule`, `quote_split`, `execute_split` |
 | Direct-transfer reconciliation | `attribute`, `attribute_batch`, `attribute_with_ref`, `attribute_batch_with_ref`, `is_ref_attributed`, `attribution_receipt`, `sweep_unattributed`, `set_sweep_limit`, `sweep_limit` |
@@ -226,7 +234,7 @@ All events use `#[contractevent]` sparse `ScMap` encoding with `<= 4` topics
 `withdrawn`, `internal_transferred`, `attributed`, `attributed_with_ref`,
 `unattributed_swept`, `allowlist_mode_changed`, `token_configured`,
 `token_config_removed`, `pause_changed`, `admin_proposed`, `admin_changed`,
-`split_rule_updated`, `sweep_limit_updated`.
+`split_rule_updated`, `sweep_limit_updated`, `outflow_budget_updated`.
 
 ## 4. Workspace & verification
 

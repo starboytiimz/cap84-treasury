@@ -207,6 +207,17 @@ pub struct OperatorSpendLimitUpdated {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutflowBudgetUpdated {
+    #[topic]
+    pub account_id: u64,
+    #[topic]
+    pub token: Address,
+    pub window_ledgers: u32,
+    pub max_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttributedWithRef {
     #[topic]
     pub external_ref: BytesN<32>,
