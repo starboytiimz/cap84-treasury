@@ -15,6 +15,9 @@ export interface MuxedContractAddress {
 
 /** Builds the `W...` deposit address of sub-account `id` of treasury `contract`. */
 export function toMuxedContract(contract: string, id: bigint | number): string {
+  if (typeof id === "number" && !Number.isSafeInteger(id)) {
+    throw new StrkeyError("numeric routing ID must be a safe integer; use bigint for larger IDs");
+  }
   const routing = typeof id === "number" ? BigInt(id) : id;
   assertU64(routing);
   const decoded = decodeStrkey(contract);

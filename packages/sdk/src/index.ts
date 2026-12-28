@@ -146,3 +146,5 @@ export {
   XdrWriter,
 } from "./xdr.js";
 export type { ContractEventKind, RawContractEvent, ScMapEntryNode, ScValNode } from "./xdr.js";
+export { buildTreasuryTransaction, simulateTreasuryTransaction, TreasuryClient } from "./transactions.js";
+export type { SplitRuleInput, TreasurySimulation, TreasuryTransactionOptions } from "./transactions.js";

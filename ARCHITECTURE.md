@@ -39,7 +39,7 @@ records that the inflow belongs to sub-account `42`.
 
 ```
 contracts/treasury   Soroban contract (Rust, #![no_std], wasm32v1-none)
-packages/sdk         @cap84-treasury/sdk: strkey, Protocol 30 XDR, ABI, events & reconciliation
+packages/sdk         @cap84-treasury/sdk: strkey, Protocol 30 XDR, ABI, events, reconciliation & transactions
 services/indexer     Soroban RPC event poller & relational ledger store (workspace target)
 apps/web             React/Vite dashboard & wallet transaction builder (workspace target)
 ```
@@ -51,6 +51,16 @@ off-chain coupling. Cross-language parity between Rust error codes, event
 schemas, storage capacity constants, strkey vectors, and XDR wire bytes is
 enforced automatically in `packages/sdk/test/contract_parity.test.ts` and
 `packages/sdk/test/xdr.test.ts`.
+
+The transaction module uses `@stellar/stellar-sdk` 17.5.0 for unsigned Soroban envelopes
+and RPC simulation assembly. `TreasuryClient` constructs typed operations for interactive
+and direct deposits, withdrawals, internal transfers, receipt attribution and splits.
+`buildTreasuryTransaction` takes the current account sequence and explicit network
+passphrase. `simulateTreasuryTransaction` returns `ready`, `rejected` or `restore_required`
+with the RPC result. A ready transaction includes simulated resource fees, footprint and
+authorization entries, and can be passed to an external signer. Signing and submission
+are the caller’s responsibility. The SDK tests round-trip transaction XDR and exercise
+all three simulation outcomes with deterministic RPC responses.
 
 ## 3. Treasury contract
 

@@ -142,6 +142,9 @@ export function deriveSubAccountRange(
   count: number,
 ): ReadonlyArray<DerivedSubAccountAddress> {
   const canonicalTreasury = assertTreasuryContract(treasuryContract);
+  if (typeof startId === "number" && !Number.isSafeInteger(startId)) {
+    throw new StrkeyError("numeric start ID must be a safe integer; use bigint for larger IDs");
+  }
   const first = typeof startId === "number" ? BigInt(startId) : startId;
   assertU64(first);
   if (first < FIRST_ACCOUNT_ID) {
