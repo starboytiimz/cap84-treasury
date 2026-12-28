@@ -15,8 +15,10 @@ import {
   decodeScValXdr,
   deriveSubAccountRange,
   encodeContract,
+  evaluateOutflow,
   I128_MAX,
   MAX_BATCH_SIZE,
+  MAX_OUTFLOW_WINDOW_LEDGERS,
   scAddress,
   scBytes,
   scI128,
@@ -418,6 +420,73 @@ describe("RPC preflight and assembly", () => {
         tx,
       ),
       /unsigned/,
+    );
+  });
+});
+
+describe("outflow budgets", () => {
+  it("encodes set_outflow_budget and the budget views", () => {
+    assert.deepEqual(
+      decodedArguments(
+        client.setOutflowBudget(4n, token, { windowLedgers: 17_280, maxAmount: 5_000n }),
+      ),
+      [scU64(4n), scAddress(token), scU32(17_280), scI128(5_000n)],
+    );
+    assert.deepEqual(decodedArguments(client.outflowBudget(4n, token)), [
+      scU64(4n),
+      scAddress(token),
+    ]);
+    assert.deepEqual(decodedArguments(client.outflowRemaining(4n, token)), [
+      scU64(4n),
+      scAddress(token),
+    ]);
+    // A zero cap clears the budget, so the window is irrelevant.
+    assert.deepEqual(
+      decodedArguments(client.setOutflowBudget(4n, token, { windowLedgers: 0, maxAmount: 0n })),
+      [scU64(4n), scAddress(token), scU32(0), scI128(0n)],
+    );
+  });
+
+  it("rejects budgets the contract would refuse", () => {
+    for (const budget of [
+      { windowLedgers: 10, maxAmount: -1n },
+      { windowLedgers: 0, maxAmount: 1n },
+      { windowLedgers: MAX_OUTFLOW_WINDOW_LEDGERS + 1, maxAmount: 1n },
+      { windowLedgers: 1.5, maxAmount: 1n },
+      { windowLedgers: 10, maxAmount: I128_MAX + 1n },
+    ]) {
+      assert.throws(() => client.setOutflowBudget(4n, token, budget), RangeError);
+    }
+    assert.throws(() => client.setOutflowBudget(0n, token, { windowLedgers: 1, maxAmount: 1n }));
+    assert.throws(() => client.outflowRemaining(4n, treasury.replace(/^C/, "G")));
+  });
+
+  it("predicts window accounting like the contract", () => {
+    const budget = { windowLedgers: 100, maxAmount: 300n };
+    const usage = { windowStart: 1_000, spent: 250n };
+
+    assert.deepEqual(evaluateOutflow(budget, usage, 1_050, 50n), {
+      allowed: true,
+      remaining: 50n,
+      resetsAtLedger: 1_100,
+    });
+    assert.equal(evaluateOutflow(budget, usage, 1_050, 51n).allowed, false);
+    // The window lapses exactly `windowLedgers` ledgers after it opened.
+    assert.equal(evaluateOutflow(budget, usage, 1_099, 51n).allowed, false);
+    assert.deepEqual(evaluateOutflow(budget, usage, 1_100, 300n), {
+      allowed: true,
+      remaining: 300n,
+      resetsAtLedger: 1_200,
+    });
+    assert.deepEqual(evaluateOutflow(budget, undefined, 5, 301n), {
+      allowed: false,
+      remaining: 300n,
+      resetsAtLedger: 105,
+    });
+    assert.throws(() => evaluateOutflow(budget, usage, 1_050, 0n), /positive/);
+    assert.throws(
+      () => evaluateOutflow({ windowLedgers: 1, maxAmount: 0n }, undefined, 1, 1n),
+      /no outflow budget/,
     );
   });
 });

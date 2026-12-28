@@ -8,6 +8,12 @@ export const MAX_LABEL_LEN = 64;
 export const MAX_ACCOUNTS_PER_OWNER = 256;
 export const MAX_PAGE_LIMIT = 50;
 export const MAX_BATCH_SIZE = 32;
+
+/** Ledgers per day at the 5 second close time the contract's TTLs assume. */
+export const LEDGERS_PER_DAY = 17_280;
+
+/** Longest rolling outflow window `set_outflow_budget` accepts (30 days). */
+export const MAX_OUTFLOW_WINDOW_LEDGERS = 30 * LEDGERS_PER_DAY;
 export const MAX_PAYOUT_DESTINATIONS = 32;
 export const MAX_TRACKED_TOKENS = 64;
 export const MAX_SPLIT_FEE_BPS = 1_000;

@@ -17,6 +17,8 @@ import type {
   PayoutInput,
   RefAttributionItemInput,
 } from "./abi.js";
+import { assertValidOutflowBudget } from "./outflow.js";
+import type { OutflowBudgetInput } from "./outflow.js";
 import { preflightDepositDestination } from "./routing.js";
 import { decodeStrkey } from "./strkey.js";
 import {
@@ -269,6 +271,30 @@ export class TreasuryClient {
         }),
       ),
     );
+  }
+
+  /** Owner-authorised rolling outflow cap; `maxAmount = 0n` clears the budget. */
+  setOutflowBudget(
+    id: bigint,
+    token: string,
+    budget: OutflowBudgetInput,
+  ): xdr.Operation {
+    assertValidOutflowBudget(budget);
+    return this.call(
+      "set_outflow_budget",
+      accountId(id),
+      tokenAddress(token),
+      scU32(budget.windowLedgers),
+      scI128(budget.maxAmount),
+    );
+  }
+
+  outflowBudget(id: bigint, token: string): xdr.Operation {
+    return this.call("outflow_budget", accountId(id), tokenAddress(token));
+  }
+
+  outflowRemaining(id: bigint, token: string): xdr.Operation {
+    return this.call("outflow_remaining", accountId(id), tokenAddress(token));
   }
 
   balanceOf(id: bigint, token: string): xdr.Operation {

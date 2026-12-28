@@ -4,8 +4,10 @@ export {
   describeTreasuryError,
   FIRST_ACCOUNT_ID,
   MAX_ACCOUNTS_PER_OWNER,
+  LEDGERS_PER_DAY,
   MAX_BATCH_SIZE,
   MAX_LABEL_LEN,
+  MAX_OUTFLOW_WINDOW_LEDGERS,
   MAX_PAGE_LIMIT,
   MAX_PAYOUT_DESTINATIONS,
   MAX_TRACKED_TOKENS,
@@ -148,3 +150,5 @@ export {
 export type { ContractEventKind, RawContractEvent, ScMapEntryNode, ScValNode } from "./xdr.js";
 export { buildTreasuryTransaction, simulateTreasuryTransaction, TreasuryClient } from "./transactions.js";
 export type { SplitRuleInput, TreasurySimulation, TreasuryTransactionOptions } from "./transactions.js";
+export { assertValidOutflowBudget, evaluateOutflow } from "./outflow.js";
+export type { OutflowBudgetInput, OutflowEvaluation, OutflowUsageInput } from "./outflow.js";
