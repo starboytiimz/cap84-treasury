@@ -7,3 +7,6 @@ dist/
 *.log
 .DS_Store
 test_snapshots/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

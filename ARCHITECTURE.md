@@ -40,7 +40,7 @@ records that the inflow belongs to sub-account `42`.
 ```
 contracts/treasury   Soroban contract (Rust, #![no_std], wasm32v1-none)
 packages/sdk         @cap84-treasury/sdk: strkey, Protocol 30 XDR, ABI, events, reconciliation & transactions
-services/indexer     Soroban RPC event poller & relational ledger store (workspace target)
+services/indexer     Soroban RPC event poller, SQLite ledger store & Fastify API
 apps/web             React/Vite dashboard & wallet transaction builder (workspace target)
 ```
 
