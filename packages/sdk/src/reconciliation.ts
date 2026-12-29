@@ -3,7 +3,7 @@
  * event reconciliation planner for direct SEP-41 `W...` transfers.
  */
 
-import { createHash } from "node:crypto";
+import { hash as sha256 } from "@stellar/stellar-sdk";
 
 import { MAX_BATCH_SIZE } from "./abi.js";
 import type { AccountStatusName, RefAttributionItemInput } from "./abi.js";
@@ -61,7 +61,7 @@ export function deriveAttributionRef(seed: AttributionRefSeed): Uint8Array {
   }
 
   const normalizedTxHash = seed.txHash.toLowerCase();
-  const hash = createHash("sha256");
+  const framed: Uint8Array[] = [];
   // Length-prefixed framing prevents field-boundary ambiguity even when
   // custom network passphrases contain arbitrary characters.
   for (const field of [
@@ -75,11 +75,16 @@ export function deriveAttributionRef(seed: AttributionRefSeed): Uint8Array {
     const encoded = new TextEncoder().encode(field);
     const lenPrefix = new Uint8Array(4);
     new DataView(lenPrefix.buffer).setUint32(0, encoded.length, false);
-    hash.update(lenPrefix);
-    hash.update(encoded);
+    framed.push(lenPrefix, encoded);
   }
 
-  const digest = new Uint8Array(hash.digest());
+  const buffer = new Uint8Array(framed.reduce((n, part) => n + part.length, 0));
+  let offset = 0;
+  for (const part of framed) {
+    buffer.set(part, offset);
+    offset += part.length;
+  }
+  const digest = new Uint8Array(sha256(buffer));
   // Guard the contract's `ZeroAttributionRef` invariant defensively.
   if (digest.every((b) => b === 0)) {
     digest[31] = 1;
